@@ -107,16 +107,16 @@ class MongoUserStore:
         else:
             member_since = ""
 
-        bank_details = user.get("bank_details", user.get("bankDetails"))
-        if bank_details:
+        bank_details = None
+        if (
+            user.get("bank_name")
+            or user.get("account_number")
+            or user.get("account_holder")
+        ):
             bank_details = {
-                "bankName": bank_details.get("bank_name", bank_details.get("bankName", "")),
-                "accountNumber": bank_details.get(
-                    "account_number", bank_details.get("accountNumber", "")
-                ),
-                "accountHolder": bank_details.get(
-                    "account_holder", bank_details.get("accountHolder", "")
-                ),
+                "bankName": user.get("bank_name") or "",
+                "accountNumber": user.get("account_number") or "",
+                "accountHolder": user.get("account_holder") or "",
             }
 
         return {
@@ -142,11 +142,9 @@ class MongoUserStore:
         }
         bank_details = user.get("bankDetails")
         if bank_details:
-            document["bank_details"] = {
-                "bank_name": bank_details["bankName"],
-                "account_number": bank_details["accountNumber"],
-                "account_holder": bank_details["accountHolder"],
-            }
+            document["bank_name"] = bank_details["bankName"]
+            document["account_number"] = bank_details["accountNumber"]
+            document["account_holder"] = bank_details["accountHolder"]
         return document
 
     def find_by_email(self, email: str) -> dict[str, Any] | None:
@@ -164,40 +162,42 @@ class MongoUserStore:
         return {**user, "email": document["email"]}
 
 
-def update_user(self, user_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
-    field_names = { "bankDetails": "bank_details",}
+    def update_user(self, user_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
+        field_names = {
+            "displayName": "display_name",
+            "passwordHash": "hashed_password",
+        }
 
-    mongo_changes: dict[str, Any] = {}
-    unset_fields: dict[str, str] = {}
+        mongo_changes: dict[str, Any] = {}
+        unset_fields: dict[str, str] = {}
 
-    for key, value in changes.items():
-        mongo_key = field_names.get(key, key)
+        for key, value in changes.items():
+            if key == "bankDetails":
+                if not value:
+                    unset_fields["bank_name"] = ""
+                    unset_fields["account_number"] = ""
+                    unset_fields["account_holder"] = ""
+                else:
+                    mongo_changes["bank_name"] = value["bankName"]
+                    mongo_changes["account_number"] = value["accountNumber"]
+                    mongo_changes["account_holder"] = value["accountHolder"]
+                continue
 
-        if key == "bankDetails" and not value:
-            unset_fields[mongo_key] = ""
-            continue
+            mongo_key = field_names.get(key, key)
+            mongo_changes[mongo_key] = value
 
-        if key == "bankDetails" and value:
-            value = {
-                "bank_name": value["bankName"],
-                "account_number": value["accountNumber"],
-                "account_holder": value["accountHolder"],
-            }
+        update: dict[str, Any] = {}
 
-        mongo_changes[mongo_key] = value
+        if mongo_changes:
+            update["$set"] = mongo_changes
 
-    update: dict[str, Any] = {}
+        if unset_fields:
+            update["$unset"] = unset_fields
 
-    if mongo_changes:
-        update["$set"] = mongo_changes
+        if update:
+            self._users.update_one({"_id": user_id}, update)
 
-    if unset_fields:
-        update["$unset"] = unset_fields
-
-    if update:
-        self._users.update_one({"_id": user_id}, update)
-
-    return self.find_by_id(user_id)
+        return self.find_by_id(user_id)
 
 
 
