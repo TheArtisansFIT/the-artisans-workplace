@@ -4,6 +4,8 @@ from flask import Flask, Response, jsonify, request
 from pymongo.errors import PyMongoError
 from werkzeug.exceptions import HTTPException
 
+from database.connection import ping_server
+
 from .auth import auth_bp, seed_demo_user
 from .errors import ApiError
 from .expenses import expenses_bp
@@ -19,6 +21,12 @@ def _split_origins(value: str) -> list[str]:
 
 def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(__name__)
+
+    try:
+        ping_server()
+    except:
+        pass
+    
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "splitnest-local-development-secret"),
         SESSION_MAX_AGE_SECONDS=int(
