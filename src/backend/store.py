@@ -360,18 +360,18 @@ class MongoGroupStore:
             self._memberships = database["group_memberships"]
             self._invitations = database["group_invitations"]
 
-            self._groups.create_index("creator_id")
-            self._ensure_index(
-                self._memberships,
-                [("group_id", 1), ("user_id", 1)],
-                name="uniq_active_membership",
-                error_type=OperationFailure,
-                unique=True,
-                partialFilterExpression={"status": "Active"},
-            )
-            self._memberships.create_index("user_id")
-            self._invitations.create_index("join_code", unique=True)
-            self._invitations.create_index("group_id", unique=True)
+            # self._groups.create_index("creator_id")
+            # self._ensure_index(
+            #     self._memberships,
+            #     [("group_id", 1), ("user_id", 1)],
+            #     name="uniq_active_membership",
+            #     error_type=OperationFailure,
+            #     unique=True,
+            #     partialFilterExpression={"status": "Active"},
+            # )
+            # self._memberships.create_index("user_id")
+            # self._invitations.create_index("join_code", unique=True)
+            # self._invitations.create_index("group_id", unique=True)
         except Exception as exc:
             if hasattr(self, "_client"):
                 self._client.close()
