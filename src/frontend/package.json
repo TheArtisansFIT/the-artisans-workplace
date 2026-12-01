@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "jest",
+    "test:coverage": "jest --coverage"
   },
   "dependencies": {
     "lucide-react": "^1.74.0",
@@ -16,7 +18,13 @@
     "react-router-dom": "^7.18.5"
   },
   "devDependencies": {
+    "@babel/core": "^8.1.4",
+    "@babel/preset-env": "^8.1.4",
+    "@babel/preset-react": "^8.0.1",
     "@vitejs/plugin-react": "^6.3.0",
+    "babel-jest": "^30.5.2",
+    "jest": "^30.5.2",
+    "jest-environment-jsdom": "^30.5.2",
     "vite": "^8.3.8"
   }
 }
