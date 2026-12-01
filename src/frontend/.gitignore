@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-ssr/
+coverage/
 node_modules
 dist
 dist-ssr
