@@ -360,6 +360,17 @@ class MongoGroupStore:
             self._memberships = database["group_memberships"]
             self._invitations = database["group_invitations"]
 
+            # TODO(atlas): index creation is commented out on origin/main
+            # (d8ef5fd). Restore it once the Atlas state is checked:
+            # - Legacy index `group_id_1_user_id_1` (non-partial unique) blocks
+            #   the partial unique index and blocks rejoin; _ensure_index drops it
+            #   (codes 85/86).
+            # - Duplicate Active memberships or invitations per group cause code
+            #   11000; fix the data, do not wrap as a connection error.
+            # Checks: db.group_memberships.getIndexes(), db.group_invitations.getIndexes(),
+            # and the duplicate aggregations in docs. Tests:
+            # test_mongo_group_store_replaces_legacy_membership_index and
+            # test_mongo_group_store_rejects_duplicate_active_membership fail while disabled.
             # self._groups.create_index("creator_id")
             # self._ensure_index(
             #     self._memberships,
