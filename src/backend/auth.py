@@ -34,7 +34,9 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "displayName": user["displayName"],
         "email": user["email"],
         "memberSince": user["memberSince"],
-        "bankDetails": user.get("bankDetails"),
+        "bankName": user.get("bankName"),
+        "accountNumber": user.get("accountNumber"),
+        "accountHolder": user.get("accountHolder"),
     }
 
 
@@ -128,7 +130,9 @@ def register():
         "email": email,
         "passwordHash": generate_password_hash(password),
         "memberSince": date.today().isoformat(),
-        "bankDetails": None,
+        "bankName": None,
+        "accountNumber": None,
+        "accountHolder": None,
         "sessionVersion": 0,
     }
 
@@ -204,11 +208,9 @@ def seed_demo_user(store: UserStore) -> None:
             "email": DEMO_EMAIL,
             "passwordHash": generate_password_hash(DEMO_PASSWORD),
             "memberSince": "2026-10-20",
-            "bankDetails": {
-                "bankName": "Vietcombank",
-                "accountNumber": "0123456789",
-                "accountHolder": "LE QUANG MINH",
-            },
+            "bankName": "Vietcombank",
+            "accountNumber": "0123456789",
+            "accountHolder": "LE QUANG MINH",
             "sessionVersion": 0,
         }
     )
