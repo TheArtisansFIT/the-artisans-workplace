@@ -6,6 +6,8 @@ export function buildProfile(user) {
     displayName: user.displayName ?? user.name,
     email: user.email,
     memberSince: user.memberSince,
-    bankDetails: user.bankDetails ?? null,
+    bankName: user.bankName ?? null,
+    accountNumber: user.accountNumber ?? null,
+    accountHolder: user.accountHolder ?? null,
   }
 }

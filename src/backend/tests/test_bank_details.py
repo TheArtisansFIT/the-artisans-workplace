@@ -41,14 +41,19 @@ def test_user_can_save_and_view_bank_details(
     saved = save_bank_details(client, token)
 
     assert saved.status_code == 200
-    assert saved.get_json()["user"]["bankDetails"] == {
-        "bankName": "Vietcombank",
-        "accountNumber": "0123456789",
-        "accountHolder": "LE QUANG MINH",
-    }
+    saved_user = saved.get_json()["user"]
+    assert saved_user["bankName"] == "Vietcombank"
+    assert saved_user["accountNumber"] == "0123456789"
+    assert saved_user["accountHolder"] == "LE QUANG MINH"
+    assert "bankDetails" not in saved_user
+    assert "bank_details" not in saved_user
 
     me = client.get("/api/users/me", headers=auth_header(token))
-    assert me.get_json()["user"]["bankDetails"]["bankName"] == "Vietcombank"
+    me_user = me.get_json()["user"]
+    assert me_user["bankName"] == "Vietcombank"
+    assert me_user["accountNumber"] == "0123456789"
+    assert me_user["accountHolder"] == "LE QUANG MINH"
+    assert "bankDetails" not in me_user
 
 
 def test_user_can_edit_bank_details(client: FlaskClient, register_user) -> None:
@@ -58,7 +63,11 @@ def test_user_can_edit_bank_details(client: FlaskClient, register_user) -> None:
     response = save_bank_details(client, token, bankName="MB Bank")
 
     assert response.status_code == 200
-    assert response.get_json()["user"]["bankDetails"]["bankName"] == "MB Bank"
+    user = response.get_json()["user"]
+    assert user["bankName"] == "MB Bank"
+    assert user["accountNumber"] == "0123456789"
+    assert user["accountHolder"] == "LE QUANG MINH"
+    assert "bankDetails" not in user
 
 
 def test_bank_details_are_saved_as_a_complete_set(
@@ -95,10 +104,16 @@ def test_user_can_remove_bank_details(
     )
 
     assert response.status_code == 200
-    assert response.get_json()["user"]["bankDetails"] is None
-    assert client.get(
-        "/api/users/me", headers=auth_header(token)
-    ).get_json()["user"]["bankDetails"] is None
+    removed_user = response.get_json()["user"]
+    assert removed_user["bankName"] is None
+    assert removed_user["accountNumber"] is None
+    assert removed_user["accountHolder"] is None
+    assert "bankDetails" not in removed_user
+    me_user = client.get("/api/users/me", headers=auth_header(token)).get_json()["user"]
+    assert me_user["bankName"] is None
+    assert me_user["accountNumber"] is None
+    assert me_user["accountHolder"] is None
+    assert "bankDetails" not in me_user
 
 
 def test_bank_details_cannot_be_edited_after_sign_out(

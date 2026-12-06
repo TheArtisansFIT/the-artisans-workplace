@@ -104,8 +104,16 @@ export default function DebtModal() {
   const isDebtor = debt.from === currentUserId
   const isReceiver = debt.to === currentUserId
   const meta = debtStatusMeta(debt.status)
+  const profileBank =
+    profile.bankName || profile.accountNumber || profile.accountHolder
+      ? {
+          bankName: profile.bankName ?? '',
+          accountNumber: profile.accountNumber ?? '',
+          accountHolder: profile.accountHolder ?? '',
+        }
+      : null
   const receiverBank =
-    debt.to === currentUserId ? profile.bankDetails : getMemberBankDetails(debt.to)
+    debt.to === currentUserId ? profileBank : getMemberBankDetails(debt.to)
   const qrValue = `${receiverBank?.bankName ?? 'Bank'}|${receiverBank?.accountNumber ?? ''}|${debt.amount}|${message}`
 
   const handleReport = (event) => {

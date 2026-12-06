@@ -131,3 +131,6 @@ def test_group_response_excludes_bank_details(
 
     assert response.status_code == 201
     assert "bankDetails" not in response.get_data(as_text=True)
+    assert "bankName" not in response.get_data(as_text=True)
+    assert "accountNumber" not in response.get_data(as_text=True)
+    assert "accountHolder" not in response.get_data(as_text=True)
