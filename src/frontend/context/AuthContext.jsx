@@ -49,9 +49,7 @@ function toSessionUser(user) {
     displayName: user.displayName,
     email: user.email,
     memberSince: user.memberSince,
-    bankName: user.bankName ?? null,
-    accountNumber: user.accountNumber ?? null,
-    accountHolder: user.accountHolder ?? null,
+    bankDetails: user.bankDetails ?? null,
   }
 }
 

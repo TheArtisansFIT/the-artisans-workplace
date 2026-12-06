@@ -12,40 +12,27 @@ import { formatDate } from '../utils/format.js'
 
 const EMPTY_BANK = { bankName: '', accountNumber: '', accountHolder: '' }
 
-function getProfileBank(profile) {
-  if (!profile?.bankName && !profile?.accountNumber && !profile?.accountHolder) {
-    return EMPTY_BANK
-  }
-  return {
-    bankName: profile.bankName ?? '',
-    accountNumber: profile.accountNumber ?? '',
-    accountHolder: profile.accountHolder ?? '',
-  }
-}
-
 export default function ProfilePage() {
   const { user } = useAuth()
   const { profile, groups, currentUserId, saveBankDetails, removeBankDetails } = useData()
   const myGroups = groups.filter((group) => group.memberIds.includes(currentUserId))
   const [editing, setEditing] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  const [values, setValues] = useState(() => getProfileBank(profile))
+  const [values, setValues] = useState(profile.bankDetails ?? EMPTY_BANK)
   const [errors, setErrors] = useState({})
   const [justSaved, setJustSaved] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
 
-  const hasSavedDetails = Boolean(
-    profile.bankName || profile.accountNumber || profile.accountHolder,
-  )
+  const hasSavedDetails = Boolean(profile.bankDetails)
   const isComplete = Object.values(values).every((value) => value.trim())
 
   useEffect(() => {
-    if (!editing) setValues(getProfileBank(profile))
-  }, [editing, profile.bankName, profile.accountNumber, profile.accountHolder])
+    if (!editing) setValues(profile.bankDetails ?? EMPTY_BANK)
+  }, [editing, profile.bankDetails])
 
   const startEditing = () => {
-    setValues(getProfileBank(profile))
+    setValues(profile.bankDetails ?? EMPTY_BANK)
     setEditing(true)
     setConfirmRemove(false)
     setJustSaved(false)
@@ -176,15 +163,15 @@ export default function ProfilePage() {
               <dl className="saved-bank">
                 <div className="saved-bank__row">
                   <span>Bank name</span>
-                  <strong>{profile.bankName}</strong>
+                  <strong>{profile.bankDetails.bankName}</strong>
                 </div>
                 <div className="saved-bank__row">
                   <span>Account number</span>
-                  <strong>{profile.accountNumber}</strong>
+                  <strong>{profile.bankDetails.accountNumber}</strong>
                 </div>
                 <div className="saved-bank__row">
                   <span>Account holder name</span>
-                  <strong>{profile.accountHolder}</strong>
+                  <strong>{profile.bankDetails.accountHolder}</strong>
                 </div>
               </dl>
 

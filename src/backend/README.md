@@ -18,7 +18,7 @@ Activate the virtual environment using the command for your shell.
 
 | Shell | Command |
 | --- | --- |
-| Windows PowerShell | `.\.venv\bin\Activate.ps1` |
+| Windows PowerShell | `.\.venv\Scripts\Activate.ps1` |
 | macOS or Linux | `source .venv/bin/activate` |
 
 Install the backend dependencies.
@@ -116,9 +116,7 @@ Successful registration and sign-in responses:
     "displayName": "Minh",
     "email": "minh@example.com",
     "memberSince": "2026-11-21",
-    "bankName": null,
-    "accountNumber": null,
-    "accountHolder": null
+    "bankDetails": null
   }
 }
 ```

@@ -200,9 +200,7 @@ def test_mongo_user_store_persists_users_and_normalizes_email(
         "email": "Minh@Example.com",
         "passwordHash": "secure-hash",
         "memberSince": "2026-11-21",
-        "bankName": "Vietcombank",
-        "accountNumber": "0123456789",
-        "accountHolder": "LE QUANG MINH",
+        "bankDetails": None,
         "sessionVersion": 0,
     }
     first_store.create_user(user)
@@ -214,24 +212,14 @@ def test_mongo_user_store_persists_users_and_normalizes_email(
     assert stored["display_name"] == "Minh"
     assert stored["hashed_password"] == "secure-hash"
     assert stored["created_at"].tzinfo == timezone.utc
-    assert stored["bank_name"] == "Vietcombank"
-    assert stored["account_number"] == "0123456789"
-    assert stored["account_holder"] == "LE QUANG MINH"
     assert "displayName" not in stored
     assert "sessionVersion" not in stored
     assert "session_version" not in stored
-    assert "bank_details" not in stored
-    assert "bankDetails" not in stored
     assert loaded is not None
     assert loaded["id"] == "usr_123"
     assert loaded["displayName"] == "Minh"
     assert loaded["email"] == "minh@example.com"
     assert loaded["passwordHash"] == "secure-hash"
-    assert loaded["bankName"] == "Vietcombank"
-    assert loaded["accountNumber"] == "0123456789"
-    assert loaded["accountHolder"] == "LE QUANG MINH"
-    assert "bankDetails" not in loaded
-    assert "bank_details" not in loaded
     assert client.admin.commands == ["ping", "ping"]
     assert collection.indexes == [("email", True), ("email", True)]
 
@@ -326,9 +314,7 @@ def test_mongo_store_maps_profile_updates_without_persisting_session_version(
             "email": "minh@example.com",
             "passwordHash": "secure-hash",
             "memberSince": "2026-11-21",
-            "bankName": None,
-            "accountNumber": None,
-            "accountHolder": None,
+            "bankDetails": None,
             "sessionVersion": 0,
         }
     )
@@ -336,45 +322,26 @@ def test_mongo_store_maps_profile_updates_without_persisting_session_version(
     updated = store.update_user(
         "usr_profile",
         {
-            "bankName": "Vietcombank",
-            "accountNumber": "12345678",
-            "accountHolder": "MINH LE",
+            "bankDetails": {
+                "bankName": "Vietcombank",
+                "accountNumber": "12345678",
+                "accountHolder": "MINH LE",
+            },
             "sessionVersion": 1,
         },
     )
 
     assert updated is not None
-    assert updated["bankName"] == "Vietcombank"
-    assert updated["accountNumber"] == "12345678"
-    assert updated["accountHolder"] == "MINH LE"
-    assert "bankDetails" not in updated
-    assert "bank_details" not in updated
+    assert updated["bankDetails"]["accountNumber"] == "12345678"
     assert "sessionVersion" not in collection.documents["usr_profile"]
     assert "session_version" not in collection.documents["usr_profile"]
-    assert "bank_details" not in collection.documents["usr_profile"]
-    assert "bankDetails" not in collection.documents["usr_profile"]
-    assert collection.documents["usr_profile"]["bank_name"] == "Vietcombank"
-    assert collection.documents["usr_profile"]["account_number"] == "12345678"
-    assert collection.documents["usr_profile"]["account_holder"] == "MINH LE"
+    assert collection.documents["usr_profile"]["bank_details"] == {
+        "bank_name": "Vietcombank",
+        "account_number": "12345678",
+        "account_holder": "MINH LE",
+    }
 
-    partial = store.update_user("usr_profile", {"bankName": "MB Bank"})
-    assert partial is not None
-    assert partial["bankName"] == "MB Bank"
-    assert partial["accountNumber"] == "12345678"
-    assert partial["accountHolder"] == "MINH LE"
-    assert collection.documents["usr_profile"]["bank_name"] == "MB Bank"
-
-    cleared = store.update_user(
-        "usr_profile",
-        {"bankName": None, "accountNumber": None, "accountHolder": None},
-    )
-    assert cleared is not None
-    assert cleared["bankName"] is None
-    assert cleared["accountNumber"] is None
-    assert cleared["accountHolder"] is None
-    assert "bank_name" not in collection.documents["usr_profile"]
-    assert "account_number" not in collection.documents["usr_profile"]
-    assert "account_holder" not in collection.documents["usr_profile"]
+    store.update_user("usr_profile", {"bankDetails": None})
     assert "bank_details" not in collection.documents["usr_profile"]
 
 

@@ -58,9 +58,6 @@ def test_get_invitation_returns_join_link_for_organizer(
     assert invitation["expiresAt"] > invitation["createdAt"]
     assert invitation["isExpired"] is False
     assert "bankDetails" not in response.get_data(as_text=True)
-    assert "bankName" not in response.get_data(as_text=True)
-    assert "accountNumber" not in response.get_data(as_text=True)
-    assert "accountHolder" not in response.get_data(as_text=True)
 
 
 def test_get_invitation_rejects_non_member(
@@ -248,9 +245,6 @@ def test_preview_invitation_excludes_bank_details(
     assert response.status_code == 200
     assert owner_id in response.get_data(as_text=True)
     assert "bankDetails" not in response.get_data(as_text=True)
-    assert "bankName" not in response.get_data(as_text=True)
-    assert "accountNumber" not in response.get_data(as_text=True)
-    assert "accountHolder" not in response.get_data(as_text=True)
     assert "0123456789" not in response.get_data(as_text=True)
 
 
@@ -390,7 +384,4 @@ def test_join_invitation_excludes_bank_details(
 
     assert response.status_code == 201
     assert "bankDetails" not in response.get_data(as_text=True)
-    assert "bankName" not in response.get_data(as_text=True)
-    assert "accountNumber" not in response.get_data(as_text=True)
-    assert "accountHolder" not in response.get_data(as_text=True)
     assert "0123456789" not in response.get_data(as_text=True)

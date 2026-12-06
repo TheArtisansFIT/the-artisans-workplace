@@ -74,9 +74,7 @@ def _seed_user(app: Flask, user_id: str, name: str, email: str) -> None:
             "email": email,
             "passwordHash": generate_password_hash("password123"),
             "memberSince": "2026-10-20",
-            "bankName": None,
-            "accountNumber": None,
-            "accountHolder": None,
+            "bankDetails": None,
             "sessionVersion": 0,
         }
     )

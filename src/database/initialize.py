@@ -49,10 +49,10 @@ if __name__ == "__main__":
     db.users.create_index("email", unique=True)
 
     db.groups.create_index("creator_id")
-
+   
     db.group_invitations.create_index("join_code", unique=True)
     db.group_invitations.create_index("group_id", unique=True)
-
+   
     ensure_index(
         db.group_memberships,
         [("group_id", 1), ("user_id", 1)],
