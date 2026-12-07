@@ -287,4 +287,3 @@ def delete_expense(group_id: str, expense_id: str):
 
     get_expense_store().delete_expense(expense_id)
     return "", 204
-

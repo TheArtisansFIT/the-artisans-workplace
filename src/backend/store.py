@@ -111,25 +111,15 @@ class MongoUserStore:
         else:
             member_since = ""
 
-        bank_details = user.get("bank_details", user.get("bankDetails"))
-        if bank_details:
-            bank_details = {
-                "bankName": bank_details.get("bank_name", bank_details.get("bankName", "")),
-                "accountNumber": bank_details.get(
-                    "account_number", bank_details.get("accountNumber", "")
-                ),
-                "accountHolder": bank_details.get(
-                    "account_holder", bank_details.get("accountHolder", "")
-                ),
-            }
-
         return {
             "id": str(user["_id"]),
             "displayName": user.get("display_name", user.get("displayName", "")),
             "email": user["email"],
             "passwordHash": user.get("hashed_password", user.get("passwordHash", "")),
             "memberSince": member_since,
-            "bankDetails": bank_details,
+            "bankName": user.get("bank_name"),
+            "accountNumber": user.get("account_number"),
+            "accountHolder": user.get("account_holder"),
         }
 
     @staticmethod
@@ -144,13 +134,14 @@ class MongoUserStore:
                 member_since, time.min, tzinfo=timezone.utc
             ),
         }
-        bank_details = user.get("bankDetails")
-        if bank_details:
-            document["bank_details"] = {
-                "bank_name": bank_details["bankName"],
-                "account_number": bank_details["accountNumber"],
-                "account_holder": bank_details["accountHolder"],
-            }
+        for user_key, doc_key in (
+            ("bankName", "bank_name"),
+            ("accountNumber", "account_number"),
+            ("accountHolder", "account_holder"),
+        ):
+            value = user.get(user_key)
+            if value is not None:
+                document[doc_key] = value
         return document
 
     def find_by_email(self, email: str) -> dict[str, Any] | None:
@@ -167,36 +158,44 @@ class MongoUserStore:
             raise DuplicateEmailError from exc
         return {**user, "email": document["email"]}
 
+
     def update_user(self, user_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
         field_names = {
-            "bankDetails": "bank_details",
+            "displayName": "display_name",
+            "passwordHash": "hashed_password",
+            "bankName": "bank_name",
+            "accountNumber": "account_number",
+            "accountHolder": "account_holder",
         }
+
         mongo_changes: dict[str, Any] = {}
         unset_fields: dict[str, str] = {}
+
         for key, value in changes.items():
-            if key in {"sessionVersion", "session_version"}:
-                # Session versions are runtime auth state, not user data stored in MongoDB.
-                unset_fields["sessionVersion"] = ""
-                unset_fields["session_version"] = ""
+            # Session version is intentionally not persisted.
+            if key == "sessionVersion":
                 continue
+
             mongo_key = field_names.get(key, key)
-            if key == "bankDetails" and not value:
+
+            if key in {"bankName", "accountNumber", "accountHolder"} and value is None:
                 unset_fields[mongo_key] = ""
-                continue
-            if key == "bankDetails" and value:
-                value = {
-                    "bank_name": value["bankName"],
-                    "account_number": value["accountNumber"],
-                    "account_holder": value["accountHolder"],
-                }
-            mongo_changes[mongo_key] = value
+            else:
+                mongo_changes[mongo_key] = value
+
         update: dict[str, Any] = {}
+
         if mongo_changes:
             update["$set"] = mongo_changes
+
         if unset_fields:
             update["$unset"] = unset_fields
-        self._users.update_one({"_id": user_id}, update)
+
+        if update:
+            self._users.update_one({"_id": user_id}, update)
+
         return self.find_by_id(user_id)
+
 
 
 def build_user_store(app: Flask) -> UserStore:
@@ -360,18 +359,18 @@ class MongoGroupStore:
             self._memberships = database["group_memberships"]
             self._invitations = database["group_invitations"]
 
-            # self._groups.create_index("creator_id")
-            # self._ensure_index(
-            #     self._memberships,
-            #     [("group_id", 1), ("user_id", 1)],
-            #     name="uniq_active_membership",
-            #     error_type=OperationFailure,
-            #     unique=True,
-            #     partialFilterExpression={"status": "Active"},
-            # )
-            # self._memberships.create_index("user_id")
-            # self._invitations.create_index("join_code", unique=True)
-            # self._invitations.create_index("group_id", unique=True)
+            self._groups.create_index("creator_id")
+            self._ensure_index(
+                self._memberships,
+                [("group_id", 1), ("user_id", 1)],
+                name="uniq_active_membership",
+                error_type=OperationFailure,
+                unique=True,
+                partialFilterExpression={"status": "Active"},
+            )
+            self._memberships.create_index("user_id")
+            self._invitations.create_index("join_code", unique=True)
+            self._invitations.create_index("group_id", unique=True)
         except Exception as exc:
             if hasattr(self, "_client"):
                 self._client.close()
@@ -758,15 +757,14 @@ class MongoExpenseStore:
     def _to_obligation(document: dict[str, Any] | None) -> dict[str, Any] | None:
         if document is None:
             return None
+        raw_status = document.get("status", "Outstanding")
         return {
             "id": str(document["_id"]),
             "expenseId": str(document.get("expense_id", "")),
             "debtorId": str(document.get("debtor_id", "")),
             "creditorId": str(document.get("creditor_id", "")),
-            "amount": int(document.get("share_amount", 0)),
-            "status": _OBLIGATION_STATUS_FROM_DB.get(
-                document.get("status", "Outstanding"), "unpaid"
-            ),
+            "amount": int(document.get("share_amount", document.get("amount", 0))),
+            "status": _OBLIGATION_STATUS_FROM_DB.get(raw_status, raw_status),
             "createdAt": _iso_timestamp(document.get("created_at")),
         }
 

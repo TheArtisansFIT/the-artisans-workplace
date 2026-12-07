@@ -1,9 +1,18 @@
 from datetime import datetime, timezone
+import sys
+import types
 
 import pytest
 from flask import Flask
 from flask.testing import FlaskClient
 from werkzeug.security import generate_password_hash
+
+# Stub database.connection before importing backend.app so unit tests can run
+# purely in memory without requiring a live MongoDB URI or blocking on ping_server().
+if "database.connection" not in sys.modules:
+    _stub_connection = types.ModuleType("database.connection")
+    _stub_connection.ping_server = lambda: None
+    sys.modules["database.connection"] = _stub_connection
 
 from backend.app import create_app
 from backend.auth import issue_token
@@ -65,7 +74,9 @@ def _seed_user(app: Flask, user_id: str, name: str, email: str) -> None:
             "email": email,
             "passwordHash": generate_password_hash("password123"),
             "memberSince": "2026-10-20",
-            "bankDetails": None,
+            "bankName": None,
+            "accountNumber": None,
+            "accountHolder": None,
             "sessionVersion": 0,
         }
     )

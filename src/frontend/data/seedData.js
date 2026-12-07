@@ -252,9 +252,7 @@ export const initialProfile = {
   displayName: 'Minh',
   email: 'minh.le@example.com',
   memberSince: '2026-10-20',
-  bankDetails: {
-    bankName: 'Vietcombank',
-    accountNumber: '0123456789',
-    accountHolder: 'LE QUANG MINH',
-  },
+  bankName: 'Vietcombank',
+  accountNumber: '0123456789',
+  accountHolder: 'LE QUANG MINH',
 }
