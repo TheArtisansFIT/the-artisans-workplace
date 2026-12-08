@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from datetime import date, datetime, time, timezone
 from typing import Any, Protocol
@@ -9,6 +10,8 @@ from bson import BSON
 from bson.int64 import Int64
 
 from flask import Flask
+
+logger = logging.getLogger(__name__)
 
 
 class DuplicateEmailError(Exception):
@@ -88,15 +91,29 @@ class MongoUserStore:
                 connectTimeoutMS=5000,
             )
             self._client.admin.command("ping")
-            self._users = self._client[database_name]["users"]
-            self._users.create_index("email", unique=True)
         except Exception as exc:
             if hasattr(self, "_client"):
                 self._client.close()
+            logger.exception("MongoDB connection/ping failed: %s", exc)
             raise RuntimeError(
-                "Could not connect to MongoDB or prepare the users collection. "
+                "Could not connect to MongoDB. "
                 "Check MONGO_URI, network access, and database credentials."
             ) from exc
+        self._users = self._client[database_name]["users"]
+
+    def ensure_indexes(self) -> None:
+        """Create required indexes. Safe to call multiple times; logs warnings on conflicts.
+
+        Intentionally not called from the constructor: index management is a
+        one-time setup step (flask init-db / python -m backend.scripts.ensure_indexes),
+        not part of app boot.
+        """
+        from pymongo.errors import OperationFailure
+
+        try:
+            self._users.create_index("email", unique=True, name="email_unique")
+        except OperationFailure as exc:
+            logger.warning("Index creation skipped for users.email: %s", exc)
 
     @staticmethod
     def _to_user(document: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -347,6 +364,7 @@ class MongoGroupStore:
             ) from exc
 
         self._duplicate_key_error = DuplicateKeyError
+        self._operation_failure = OperationFailure
         try:
             self._client = MongoClient(
                 uri,
@@ -354,30 +372,53 @@ class MongoGroupStore:
                 connectTimeoutMS=5000,
             )
             self._client.admin.command("ping")
-            database = self._client[database_name]
-            self._groups = database["groups"]
-            self._memberships = database["group_memberships"]
-            self._invitations = database["group_invitations"]
+        except Exception as exc:
+            if hasattr(self, "_client"):
+                self._client.close()
+            logger.exception("MongoDB connection/ping failed: %s", exc)
+            raise RuntimeError(
+                "Could not connect to MongoDB. "
+                "Check MONGO_URI, network access, and database credentials."
+            ) from exc
+        database = self._client[database_name]
+        self._groups = database["groups"]
+        self._memberships = database["group_memberships"]
+        self._invitations = database["group_invitations"]
 
-            self._groups.create_index("creator_id")
+    def ensure_indexes(self) -> None:
+        """Create required indexes. Safe to call multiple times; logs warnings on conflicts.
+
+        Intentionally not called from the constructor: index management is a
+        one-time setup step (flask init-db / python -m backend.scripts.ensure_indexes),
+        not part of app boot.
+        """
+        try:
+            self._groups.create_index("creator_id", name="creator_id")
+        except self._operation_failure as exc:
+            logger.warning("Index creation skipped for groups.creator_id: %s", exc)
+        try:
             self._ensure_index(
                 self._memberships,
                 [("group_id", 1), ("user_id", 1)],
                 name="uniq_active_membership",
-                error_type=OperationFailure,
+                error_type=self._operation_failure,
                 unique=True,
                 partialFilterExpression={"status": "Active"},
             )
-            self._memberships.create_index("user_id")
-            self._invitations.create_index("join_code", unique=True)
-            self._invitations.create_index("group_id", unique=True)
-        except Exception as exc:
-            if hasattr(self, "_client"):
-                self._client.close()
-            raise RuntimeError(
-                "Could not connect to MongoDB or prepare the group collections. "
-                "Check MONGO_URI, network access, and database credentials."
-            ) from exc
+        except self._operation_failure as exc:
+            logger.warning("Index creation skipped for memberships uniq_active_membership: %s", exc)
+        try:
+            self._memberships.create_index("user_id", name="user_id")
+        except self._operation_failure as exc:
+            logger.warning("Index creation skipped for memberships.user_id: %s", exc)
+        try:
+            self._invitations.create_index("join_code", unique=True, name="join_code_unique")
+        except self._operation_failure as exc:
+            logger.warning("Index creation skipped for invitations.join_code: %s", exc)
+        try:
+            self._invitations.create_index("group_id", unique=True, name="group_id_unique")
+        except self._operation_failure as exc:
+            logger.warning("Index creation skipped for invitations.group_id: %s", exc)
 
     @staticmethod
     def _ensure_index(
@@ -727,12 +768,47 @@ class MongoExpenseStore:
 
         self._expenses = db["expenses"]
         self._obligations = db["repayment_obligations"]
-        self._expenses.create_index([("group_id", 1), ("created_at", 1)])
-        self._expenses.create_index("creator_id")
-        self._obligations.create_index(
-            [("expense_id", 1), ("debtor_id", 1)], unique=True
-        )
-        self._obligations.create_index([("debtor_id", 1), ("status", 1)])
+        self._reports = db["repayment_reports"]
+
+    def ensure_indexes(self) -> None:
+        """Create required indexes. Safe to call multiple times; logs warnings on conflicts.
+
+        Intentionally not called from the constructor: index management is a
+        one-time setup step (flask init-db / python -m backend.scripts.ensure_indexes),
+        not part of app boot.
+        """
+        import logging
+        from pymongo.errors import OperationFailure
+
+        logger = logging.getLogger(__name__)
+        try:
+            self._expenses.create_index([("group_id", 1), ("created_at", 1)], name="group_created")
+        except OperationFailure as exc:
+            logger.warning("Index creation skipped for expenses (group_id, created_at): %s", exc)
+        try:
+            self._expenses.create_index("creator_id", name="creator_id")
+        except OperationFailure as exc:
+            logger.warning("Index creation skipped for expenses.creator_id: %s", exc)
+        try:
+            self._obligations.create_index(
+                [("expense_id", 1), ("debtor_id", 1)], unique=True, name="expense_debtor_unique"
+            )
+        except OperationFailure as exc:
+            logger.warning("Index creation skipped for obligations (expense_id, debtor_id): %s", exc)
+        try:
+            self._obligations.create_index([("debtor_id", 1), ("status", 1)], name="debtor_status")
+        except OperationFailure as exc:
+            logger.warning("Index creation skipped for obligations (debtor_id, status): %s", exc)
+        try:
+            self._reports.create_index(
+                [("expense_id", 1), ("debtor_id", 1), ("created_at", 1)], unique=True, name="expense_debtor_created_unique"
+            )
+        except OperationFailure as exc:
+            logger.warning("Index creation skipped for reports (expense_id, debtor_id, created_at): %s", exc)
+        try:
+            self._reports.create_index([("debtor_id", 1), ("created_at", -1)], name="debtor_created_desc")
+        except OperationFailure as exc:
+            logger.warning("Index creation skipped for reports (debtor_id, created_at): %s", exc)
 
     @staticmethod
     def _to_expense(document: dict[str, Any] | None) -> dict[str, Any] | None:
