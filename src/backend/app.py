@@ -89,6 +89,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(invitations_bp)
     app.register_blueprint(expenses_bp)
 
+    register_cli(app)
+
     @app.get("/health")
     def health() -> Response:
         store_type = "mongodb" if app.config.get("MONGO_URI") else "memory"
@@ -139,3 +141,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         return response
 
     return app
+
+
+def init_db_command() -> None:
+    """Initialize database collections and indexes."""
+    from database.initialize import init_database
+    init_database()
+    print("Database initialized.")
+
+
+def register_cli(app: Flask) -> None:
+    app.cli.add_command(app.cli.command("init-db")(init_db_command))

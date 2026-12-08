@@ -19,7 +19,7 @@ class FakeCollection:
         self.documents: dict[str, dict[str, Any]] = {}
         self.indexes: list[tuple[str, bool]] = []
 
-    def create_index(self, field: str, unique: bool = False) -> None:
+    def create_index(self, field: str, unique: bool = False, name: str | None = None) -> None:
         self.indexes.append((field, unique))
 
     def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
@@ -233,7 +233,7 @@ def test_mongo_user_store_persists_users_and_normalizes_email(
     assert "bankDetails" not in loaded
     assert "bank_details" not in loaded
     assert client.admin.commands == ["ping", "ping"]
-    assert collection.indexes == [("email", True), ("email", True)]
+    assert collection.indexes == []
 
 
 def test_mongo_group_store_replaces_legacy_membership_index(monkeypatch) -> None:
@@ -249,7 +249,9 @@ def test_mongo_group_store_replaces_legacy_membership_index(monkeypatch) -> None
     client, collections = make_group_client(legacy_memberships)
     monkeypatch.setattr(pymongo, "MongoClient", lambda *args, **kwargs: client)
 
-    MongoGroupStore("mongodb://localhost", "splitnest")
+    store = MongoGroupStore("mongodb://localhost", "splitnest")
+    # Indexes are synced via the one-time setup step, not on construction.
+    store.ensure_indexes()
 
     indexes = collections["group_memberships"].indexes
     assert "group_id_1_user_id_1" not in indexes
@@ -455,6 +457,8 @@ def test_mongo_group_store_rejects_duplicate_active_membership(
     client, _ = make_group_client()
     monkeypatch.setattr(pymongo, "MongoClient", lambda *args, **kwargs: client)
     store = MongoGroupStore("mongodb://localhost", "splitnest")
+    # Indexes are synced via the one-time setup step, not on construction.
+    store.ensure_indexes()
 
     store.create_membership(
         {
