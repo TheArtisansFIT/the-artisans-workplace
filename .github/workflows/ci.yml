@@ -22,7 +22,7 @@ jobs:
           cache-dependency-path: "src/backend/requirements*.txt"
 
       - name: Install backend dependencies
-        run: pip install -r src/backend/requirements-dev.txt pytest-cov
+        run: pip install -r src/backend/requirements-dev.txt
 
       - name: Run pytest with coverage
         run: pytest --cov=src/backend --cov-report=term-missing
