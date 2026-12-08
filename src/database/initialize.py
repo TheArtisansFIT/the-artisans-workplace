@@ -6,10 +6,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from connection import db, ping_server
-import collection
-
 def create_collection(name, validator):
+    from connection import db
     schema = {"$jsonSchema": validator}
     try:
         db.create_collection(name, validator=schema)
@@ -38,8 +36,38 @@ def ensure_index(collection, keys, *, name, **options):
         collection.drop_index(name)
         collection.create_index(keys, name=name, **options)
 
+def initialize_repayment_report_indexes(reports):
+    duplicate_pending = reports.aggregate([
+        {"$match": {"status": "Pending"}},
+        {"$group": {"_id": {"expense": "$expense_id", "debtor": "$debtor_id"}, "count": {"$sum": 1}}},
+        {"$match": {"count": {"$gt": 1}}},
+        {"$limit": 1},
+    ])
+    with duplicate_pending as cursor:
+        if next(cursor, None) is not None:
+            raise RuntimeError("Resolve duplicate pending repayment reports before initialization.")
+    chronological = [("expense_id", 1), ("debtor_id", 1), ("created_at", 1)]
+    for name, spec in reports.index_information().items():
+        if spec.get("key") == chronological and spec.get("unique"):
+            reports.drop_index(name)
+    reports.create_index(chronological)
+    reports.create_index([("debtor_id", 1), ("created_at", -1)])
+    reports.create_index(
+        [("expense_id", 1), ("debtor_id", 1)],
+        name="uniq_pending_repayment_report",
+        unique=True,
+        partialFilterExpression={"status": "Pending"},
+    )
+
+
 if __name__ == "__main__":
+    from connection import db, ping_server
+    import collection
+
     ping_server()
+
+    if db.repayment_reports.find_one({"_id": {"$not": {"$type": "string"}}}, {"_id": 1}):
+        raise RuntimeError("Migrate non-string repayment report IDs before initialization.")
 
     for name, value in vars(collection).items():
         if name.endswith("_validator"):
@@ -68,5 +96,4 @@ if __name__ == "__main__":
     db.repayment_obligations.create_index([("expense_id", 1), ("debtor_id", 1)], unique=True)
     db.repayment_obligations.create_index([("debtor_id", 1), ("status", 1)])
 
-    db.repayment_reports.create_index([("expense_id", 1), ("debtor_id", 1), ("created_at", 1)], unique=True)
-    db.repayment_reports.create_index([("debtor_id", 1), ("created_at", -1)])
+    initialize_repayment_report_indexes(db.repayment_reports)

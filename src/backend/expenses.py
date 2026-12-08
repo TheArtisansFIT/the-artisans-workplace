@@ -18,6 +18,7 @@ from flask import Blueprint, current_app, g, jsonify, request
 from .auth import login_required
 from .errors import ApiError, validation_error
 from .store import (
+    ExpenseLockedError,
     ExpenseStore,
     GroupStore,
     build_expense_store,
@@ -224,11 +225,13 @@ def get_expense(group_id: str, expense_id: str):
     user = g.current_user
     _validate_membership(group_id, user["id"])
 
-    expense = get_expense_store().find_expense(expense_id)
-    if expense is None or expense["groupId"] != group_id:
+    snapshot = get_expense_store().find_expense_with_obligations(expense_id)
+    if snapshot is None:
         raise ApiError(404, "Expense not found.", "not_found")
 
-    obligations = get_expense_store().list_obligations_for_expense(expense_id)
+    expense, obligations = snapshot
+    if expense["groupId"] != group_id:
+        raise ApiError(404, "Expense not found.", "not_found")
     return jsonify(expense=_public_expense(expense, obligations))
 
 
@@ -264,8 +267,13 @@ def update_expense(group_id: str, expense_id: str):
     if "participantIds" in data:
         changes["participantIds"] = list(values["participantIds"])
 
-    updated = get_expense_store().update_expense(expense_id, changes)
-    obligations = get_expense_store().list_obligations_for_expense(expense_id)
+    try:
+        snapshot = get_expense_store().update_expense(expense_id, changes)
+    except ExpenseLockedError as exc:
+        raise ApiError(409, "This expense is locked and cannot be edited.", "conflict") from exc
+    if snapshot is None:
+        raise ApiError(404, "Expense not found.", "not_found")
+    updated, obligations = snapshot
     return jsonify(expense=_public_expense(updated, obligations))
 
 
@@ -285,5 +293,10 @@ def delete_expense(group_id: str, expense_id: str):
     if expense.get("locked"):
         raise ApiError(409, "This expense is locked and cannot be deleted.", "conflict")
 
-    get_expense_store().delete_expense(expense_id)
+    try:
+        deleted = get_expense_store().delete_expense(expense_id)
+    except ExpenseLockedError as exc:
+        raise ApiError(409, "This expense is locked and cannot be deleted.", "conflict") from exc
+    if not deleted:
+        raise ApiError(404, "Expense not found.", "not_found")
     return "", 204
