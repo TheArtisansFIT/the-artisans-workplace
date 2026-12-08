@@ -1,12 +1,14 @@
-"""User persistence for the SplitNest API."""
+"""Memory and MongoDB persistence for the SplitNest API."""
 
 from __future__ import annotations
 
 import threading
 from datetime import date, datetime, time, timezone
 from typing import Any, Protocol
-from bson import BSON
 from bson.int64 import Int64
+from pymongo.errors import DuplicateKeyError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
 
 from flask import Flask
 
@@ -17,6 +19,22 @@ class DuplicateEmailError(Exception):
 
 class DuplicateMembershipError(Exception):
     """Raised when a user already has an active membership in a group."""
+
+
+class RepaymentStateConflict(Exception):
+    """The requested repayment transition is no longer available."""
+
+
+class ExpenseLockedError(Exception):
+    """An expense with a repayment report cannot be changed."""
+
+
+class RepaymentNotFound(Exception):
+    """The requested obligation or report does not exist in the group."""
+
+
+class RepaymentForbidden(Exception):
+    """The actor is not the debtor or creditor required for the operation."""
 
 
 class UserStore(Protocol):
@@ -544,6 +562,9 @@ class MongoGroupStore:
             raise DuplicateMembershipError from exc
 
 
+ExpenseSnapshot = tuple[dict[str, Any], list[dict[str, Any]]]
+
+
 class ExpenseStore(Protocol):
     def create_expense(
         self,
@@ -553,6 +574,8 @@ class ExpenseStore(Protocol):
 
     def find_expense(self, expense_id: str) -> dict[str, Any] | None: ...
 
+    def find_expense_with_obligations(self, expense_id: str) -> ExpenseSnapshot | None: ...
+
     def list_expenses(self, group_id: str) -> list[dict[str, Any]]: ...
 
     def list_obligations_for_expense(
@@ -561,9 +584,52 @@ class ExpenseStore(Protocol):
 
     def update_expense(
         self, expense_id: str, changes: dict[str, Any]
-    ) -> dict[str, Any] | None: ...
+    ) -> ExpenseSnapshot | None: ...
 
-    def delete_expense(self, expense_id: str) -> None: ...
+    def delete_expense(self, expense_id: str) -> bool: ...
+
+    def list_debts_for_member(self, group_id: str, actor_id: str) -> list[dict]: ...
+
+    def has_reports_for_expense(self, expense_id: str) -> bool: ...
+
+    def create_repayment_report(
+        self, group_id: str, actor_id: str, obligation_id: str, report: dict
+    ) -> tuple[dict, dict]: ...
+
+    def decide_repayment_report(
+        self, group_id: str, actor_id: str, report_id: str, decision: str, decided_at: str
+    ) -> tuple[dict, dict]: ...
+
+
+def _require_repayment_actor(expense, debt, group_id, actor_id, role):
+    if expense is None or debt is None or expense["groupId"] != group_id:
+        raise RepaymentNotFound
+    if debt[role] != actor_id:
+        raise RepaymentForbidden
+
+
+def _report_key(record):
+    return record["expenseId"], record["debtorId"]
+
+
+def _debt_rows(debts, reports):
+    latest = {}
+    pending = {}
+    for report in reports:
+        key = _report_key(report)
+        if report["status"] == "pending":
+            pending[key] = report
+        previous = latest.get(key)
+        if previous is None or (report["createdAt"], report["id"]) > (
+            previous["createdAt"], previous["id"]
+        ):
+            latest[key] = report
+    rows = []
+    for debt in sorted(debts, key=lambda d: (d["createdAt"], d["id"]), reverse=True):
+        reports_by_key = pending if debt["status"] == "pending" else latest
+        report = reports_by_key.get(_report_key(debt))
+        rows.append({**debt, "latestReport": dict(report) if report else None})
+    return rows
 
 
 def _split_shares(amount: int, participant_ids: list[str]) -> dict[str, int]:
@@ -612,6 +678,7 @@ class MemoryExpenseStore:
     def __init__(self) -> None:
         self._expenses: dict[str, dict[str, Any]] = {}
         self._obligations: dict[str, dict[str, Any]] = {}
+        self._reports: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
 
     def create_expense(
@@ -628,6 +695,13 @@ class MemoryExpenseStore:
         with self._lock:
             expense = self._expenses.get(expense_id)
             return dict(expense) if expense else None
+
+    def find_expense_with_obligations(self, expense_id: str) -> ExpenseSnapshot | None:
+        with self._lock:
+            expense = self._expenses.get(expense_id)
+            if expense is None:
+                return None
+            return dict(expense), self.list_obligations_for_expense(expense_id)
 
     def list_expenses(self, group_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -653,37 +727,99 @@ class MemoryExpenseStore:
 
     def update_expense(
         self, expense_id: str, changes: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    ) -> ExpenseSnapshot | None:
         with self._lock:
             expense = self._expenses.get(expense_id)
             if expense is None:
                 return None
-            expense.update(changes)
-            self._expenses[expense_id] = expense
+            self._require_unlocked(expense)
+            expense = {**expense, **changes}
+            obligations = _build_obligations(
+                expense, _split_shares(expense["amount"], expense["participantIds"]),
+                expense["createdAt"],
+            )
 
+            self._expenses[expense_id] = expense
             self._obligations = {
                 oid: obligation
                 for oid, obligation in self._obligations.items()
                 if obligation["expenseId"] != expense_id
             }
-            shares = _split_shares(
-                int(expense["amount"]), list(expense["participantIds"])
-            )
-            obligations = _build_obligations(
-                expense, shares, expense.get("createdAt", "")
-            )
             for obligation in obligations:
                 self._obligations[obligation["id"]] = dict(obligation)
-            return dict(expense)
+            return dict(expense), obligations
 
-    def delete_expense(self, expense_id: str) -> None:
+    def delete_expense(self, expense_id: str) -> bool:
         with self._lock:
+            expense = self._expenses.get(expense_id)
+            if expense is None:
+                return False
+            self._require_unlocked(expense)
             self._expenses.pop(expense_id, None)
             self._obligations = {
                 oid: obligation
                 for oid, obligation in self._obligations.items()
                 if obligation["expenseId"] != expense_id
             }
+            return True
+
+    def has_reports_for_expense(self, expense_id: str) -> bool:
+        with self._lock:
+            return any(r["expenseId"] == expense_id for r in self._reports.values())
+
+    def _require_unlocked(self, expense):
+        if expense.get("locked") or self.has_reports_for_expense(expense["id"]):
+            raise ExpenseLockedError
+
+    def list_debts_for_member(self, group_id, actor_id):
+        with self._lock:
+            debts = [
+                debt for debt in self._obligations.values()
+                if self._expenses[debt["expenseId"]]["groupId"] == group_id
+                and actor_id in (debt["debtorId"], debt["creditorId"])
+            ]
+            keys = {_report_key(debt) for debt in debts}
+            return _debt_rows(debts, (r for r in self._reports.values() if _report_key(r) in keys))
+
+    def create_repayment_report(self, group_id, actor_id, obligation_id, report):
+        with self._lock:
+            debt = self._obligations.get(obligation_id)
+            expense = self._expenses.get(debt["expenseId"]) if debt else None
+            _require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
+            if debt["status"] != "unpaid" or any(
+                r["status"] == "pending" and _report_key(r) == _report_key(debt)
+                for r in self._reports.values()
+            ):
+                raise RepaymentStateConflict
+            if report["id"] in self._reports:
+                raise ValueError("Duplicate repayment report ID")
+            report = {
+                **report,
+                "expenseId": debt["expenseId"],
+                "debtorId": actor_id,
+                "status": "pending",
+                "decidedAt": None,
+            }
+            debt = {**debt, "status": "pending"}
+            self._reports[report["id"]] = report
+            self._obligations[obligation_id] = debt
+            self._expenses[expense["id"]] = {**expense, "locked": True}
+            return dict(report), dict(debt)
+
+    def decide_repayment_report(self, group_id, actor_id, report_id, decision, decided_at):
+        with self._lock:
+            report = self._reports.get(report_id)
+            expense = self._expenses.get(report["expenseId"]) if report else None
+            debt = next((d for d in self._obligations.values()
+                         if report and _report_key(d) == _report_key(report)), None)
+            _require_repayment_actor(expense, debt, group_id, actor_id, "creditorId")
+            if report["status"] != "pending" or debt["status"] != "pending":
+                raise RepaymentStateConflict
+            report = {**report, "status": decision, "decidedAt": decided_at}
+            debt = {**debt, "status": _DECISION_DEBT_STATUS[decision]}
+            self._reports[report_id] = report
+            self._obligations[debt["id"]] = debt
+            return dict(report), dict(debt)
 
 
 def build_group_store(app: Flask) -> GroupStore:
@@ -713,6 +849,10 @@ _OBLIGATION_STATUS_TO_DB = {
     "paid": "Confirmed",
 }
 _OBLIGATION_STATUS_FROM_DB = {db: api for api, db in _OBLIGATION_STATUS_TO_DB.items()}
+_REPORT_STATUS_TO_DB = {s.lower(): s for s in ("Pending", "Confirmed", "Rejected")}
+_REPORT_STATUS_FROM_DB = {db: api for api, db in _REPORT_STATUS_TO_DB.items()}
+_DECISION_DEBT_STATUS = {"confirmed": "paid", "rejected": "unpaid"}
+_PENDING_REPORT_INDEX = "uniq_pending_repayment_report"
 
 
 class MongoExpenseStore:
@@ -722,11 +862,15 @@ class MongoExpenseStore:
     instead of creating a new MongoClient.
     """
 
-    def __init__(self) -> None:
-        from database.connection import db
+    def __init__(self, db=None) -> None:
+        if db is None:
+            from database.connection import db as configured_db
 
+            db = configured_db
+        self._client = db.client
         self._expenses = db["expenses"]
         self._obligations = db["repayment_obligations"]
+        self._reports = db["repayment_reports"]
         self._expenses.create_index([("group_id", 1), ("created_at", 1)])
         self._expenses.create_index("creator_id")
         self._obligations.create_index(
@@ -800,12 +944,35 @@ class MongoExpenseStore:
         expense: dict[str, Any],
         obligations: list[dict[str, Any]],
     ) -> None:
-        self._expenses.insert_one(self._to_expense_document(expense))
-        for obligation in obligations:
-            self._obligations.insert_one(self._to_obligation_document(obligation))
+        def write(session):
+            self._expenses.insert_one(self._to_expense_document(expense), session=session)
+            self._insert_obligations(obligations, session)
+
+        self._transaction(write)
+
+    def _transaction(self, operation):
+        with self._client.start_session() as session:
+            return session.with_transaction(
+                operation, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority")
+            )
+
+    def _insert_obligations(self, obligations, session):
+        if obligations:
+            self._obligations.insert_many(
+                [self._to_obligation_document(o) for o in obligations], session=session
+            )
 
     def find_expense(self, expense_id: str) -> dict[str, Any] | None:
         return self._to_expense(self._expenses.find_one({"_id": expense_id}))
+
+    def find_expense_with_obligations(self, expense_id: str) -> ExpenseSnapshot | None:
+        def read(session):
+            expense = self._to_expense(self._expenses.find_one({"_id": expense_id}, session=session))
+            if expense is None:
+                return None
+            return expense, self.list_obligations_for_expense(expense_id, session=session)
+
+        return self._transaction(read)
 
     def list_expenses(self, group_id: str) -> list[dict[str, Any]]:
         return [
@@ -816,40 +983,178 @@ class MongoExpenseStore:
         ]
 
     def list_obligations_for_expense(
-        self, expense_id: str
+        self, expense_id: str, *, session=None
     ) -> list[dict[str, Any]]:
         return [
             self._to_obligation(document)
-            for document in self._obligations.find({"expense_id": expense_id})
+            for document in self._obligations.find({"expense_id": expense_id}, session=session)
         ]
 
     def update_expense(
         self, expense_id: str, changes: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        expense = self.find_expense(expense_id)
-        if expense is None:
-            return None
-        updated = {**expense, **changes}
-        expense_document = self._to_expense_document(updated)
-        expense_document.pop("_id", None)
-        self._expenses.update_one(
-            {"_id": expense_id},
-            {"$set": expense_document},
-        )
-        self._obligations.delete_many({"expense_id": expense_id})
-        shares = _split_shares(
-            int(updated["amount"]), list(updated["participantIds"])
-        )
-        obligations = _build_obligations(
-            updated, shares, updated.get("createdAt", "")
-        )
-        for obligation in obligations:
-            self._obligations.insert_one(self._to_obligation_document(obligation))
-        return self.find_expense(expense_id)
+    ) -> ExpenseSnapshot | None:
+        def write(session):
+            expense = self._find_unlocked_expense(expense_id, session)
+            if expense is None:
+                return None
+            updated = {**expense, **changes}
+            document = self._to_expense_document(updated)
+            document.pop("_id")
+            result = self._expenses.update_one(
+                {"_id": expense_id, "locked": {"$ne": True}},
+                {"$set": document}, session=session,
+            )
+            if result.matched_count != 1:
+                raise ExpenseLockedError
+            self._obligations.delete_many({"expense_id": expense_id}, session=session)
+            obligations = _build_obligations(
+                updated, _split_shares(updated["amount"], updated["participantIds"]),
+                updated["createdAt"],
+            )
+            self._insert_obligations(obligations, session)
+            return updated, obligations
 
-    def delete_expense(self, expense_id: str) -> None:
-        self._expenses.delete_one({"_id": expense_id})
-        self._obligations.delete_many({"expense_id": expense_id})
+        return self._transaction(write)
+
+    def delete_expense(self, expense_id: str) -> bool:
+        def write(session):
+            if self._find_unlocked_expense(expense_id, session) is None:
+                return False
+            result = self._expenses.delete_one(
+                {"_id": expense_id, "locked": {"$ne": True}}, session=session
+            )
+            if result.deleted_count != 1:
+                raise ExpenseLockedError
+            self._obligations.delete_many({"expense_id": expense_id}, session=session)
+            return True
+
+        return self._transaction(write)
+
+    def has_reports_for_expense(self, expense_id: str, *, session=None) -> bool:
+        return self._reports.find_one(
+            {"expense_id": expense_id}, {"_id": 1}, session=session
+        ) is not None
+
+    def _find_unlocked_expense(self, expense_id, session):
+        expense = self._to_expense(self._expenses.find_one({"_id": expense_id}, session=session))
+        if expense and (expense["locked"] or self.has_reports_for_expense(expense_id, session=session)):
+            raise ExpenseLockedError
+        return expense
+
+    @staticmethod
+    def _to_report(document):
+        return {
+            "id": document["_id"], "expenseId": document["expense_id"],
+            "debtorId": document["debtor_id"],
+            "status": _REPORT_STATUS_FROM_DB[document["status"]],
+            "createdAt": _iso_timestamp(document["created_at"]),
+            "decidedAt": _iso_timestamp(document["decided_at"]) if document.get("decided_at") else None,
+        }
+
+    @staticmethod
+    def _to_report_document(report):
+        document = {
+            "_id": report["id"], "expense_id": report["expenseId"],
+            "debtor_id": report["debtorId"], "status": _REPORT_STATUS_TO_DB[report["status"]],
+            "created_at": _parse_timestamp(report["createdAt"]),
+        }
+        if report.get("decidedAt"):
+            document["decided_at"] = _parse_timestamp(report["decidedAt"])
+        return document
+
+    def list_debts_for_member(self, group_id, actor_id):
+        def read(session):
+            expense_ids = [doc["_id"] for doc in self._expenses.find(
+                {"group_id": group_id}, {"_id": 1}, session=session
+            )]
+            if not expense_ids:
+                return []
+            debts = [self._to_obligation(doc) for doc in self._obligations.find({
+                "expense_id": {"$in": expense_ids},
+                "$or": [{"debtor_id": actor_id}, {"creditor_id": actor_id}],
+            }, session=session)]
+            debtors_by_expense = {}
+            for debt in debts:
+                debtors_by_expense.setdefault(debt["expenseId"], []).append(debt["debtorId"])
+            if not debtors_by_expense:
+                return []
+            reports = self._reports.find({"$or": [
+                {"expense_id": expense_id, "debtor_id": {"$in": debtor_ids}}
+                for expense_id, debtor_ids in debtors_by_expense.items()
+            ]}, session=session)
+            return _debt_rows(debts, (self._to_report(doc) for doc in reports))
+
+        return self._transaction(read)
+
+    def create_repayment_report(self, group_id, actor_id, obligation_id, report):
+        def write(session):
+            debt = self._to_obligation(self._obligations.find_one({"_id": obligation_id}, session=session))
+            expense = self._repayment_expense(debt, session)
+            _require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
+            pair = {"expense_id": debt["expenseId"], "debtor_id": actor_id}
+            if debt["status"] != "unpaid" or self._reports.find_one(
+                {**pair, "status": "Pending"}, session=session
+            ):
+                raise RepaymentStateConflict
+            lock = self._expenses.update_one(
+                {"_id": expense["id"], "group_id": group_id},
+                {"$set": {"locked": True}}, session=session,
+            )
+            if lock.matched_count != 1:
+                raise RepaymentStateConflict
+            self._transition_obligation(debt["id"], "unpaid", "pending", session)
+            document = self._to_report_document({
+                **report, "expenseId": debt["expenseId"], "debtorId": actor_id,
+                "status": "pending", "decidedAt": None,
+            })
+            self._reports.insert_one(document, session=session)
+            return self._to_report(document), {**debt, "status": "pending"}
+
+        try:
+            return self._transaction(write)
+        except DuplicateKeyError as exc:
+            details = exc.details or {}
+            if f"index: {_PENDING_REPORT_INDEX} " in details.get("errmsg", ""):
+                raise RepaymentStateConflict from exc
+            raise
+
+    def decide_repayment_report(self, group_id, actor_id, report_id, decision, decided_at):
+        def write(session):
+            document = self._reports.find_one({"_id": report_id}, session=session)
+            if document is None:
+                raise RepaymentNotFound
+            debt = self._to_obligation(self._obligations.find_one({
+                "expense_id": document["expense_id"], "debtor_id": document["debtor_id"],
+            }, session=session))
+            _require_repayment_actor(self._repayment_expense(debt, session), debt,
+                                     group_id, actor_id, "creditorId")
+            if document["status"] != "Pending" or debt["status"] != "pending":
+                raise RepaymentStateConflict
+            changes = {"status": _REPORT_STATUS_TO_DB[decision],
+                       "decided_at": _parse_timestamp(decided_at)}
+            result = self._reports.update_one(
+                {"_id": report_id, "status": "Pending"}, {"$set": changes}, session=session
+            )
+            if result.matched_count != 1:
+                raise RepaymentStateConflict
+            status = _DECISION_DEBT_STATUS[decision]
+            self._transition_obligation(debt["id"], "pending", status, session)
+            return self._to_report({**document, **changes}), {**debt, "status": status}
+
+        return self._transaction(write)
+
+    def _repayment_expense(self, debt, session):
+        if debt is None:
+            return None
+        return self._to_expense(self._expenses.find_one({"_id": debt["expenseId"]}, session=session))
+
+    def _transition_obligation(self, obligation_id, expected, status, session):
+        result = self._obligations.update_one(
+            {"_id": obligation_id, "status": _OBLIGATION_STATUS_TO_DB[expected]},
+            {"$set": {"status": _OBLIGATION_STATUS_TO_DB[status]}}, session=session,
+        )
+        if result.matched_count != 1:
+            raise RepaymentStateConflict
 
 
 def build_expense_store(app: Flask) -> ExpenseStore:

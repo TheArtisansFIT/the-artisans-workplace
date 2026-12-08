@@ -302,13 +302,69 @@ repayment obligations:
 }
 ```
 
-An expense can only be edited or deleted by its creator, and only while it is
-unlocked (no repayment request exists for it). Protected routes expect
+An expense can only be edited or deleted by its creator, and only before any
+repayment report has been submitted, including rejected reports. Protected routes expect
 `Authorization: Bearer <token>`.
+
+Expense detail reads return the expense and obligations from the same snapshot.
+Edit responses return the expense and obligations saved by that edit, even if
+another request changes them before the response is sent.
 
 In MongoDB, obligation statuses are stored as `Outstanding`, `Pending
 Confirmation`, and `Confirmed`; the API maps them to `unpaid`, `pending`, and
 `paid`.
+
+## Debt and repayment API (UC-12 to UC-14)
+
+All routes require a bearer token and active membership in the requested group.
+
+| Method | Path | Success |
+| --- | --- | --- |
+| `GET` | `/api/groups/{groupId}/debts` | `200`: caller's debts and summary |
+| `POST` | `/api/groups/{groupId}/debts/{obligationId}/repayment-reports` | `201`: debtor reports full repayment |
+| `POST` | `/api/groups/{groupId}/repayment-reports/{reportId}/confirm` | `200`: creditor confirms |
+| `POST` | `/api/groups/{groupId}/repayment-reports/{reportId}/reject` | `200`: creditor rejects |
+
+The list returns `{ "debts": [...], "summary": { "youOwe": 0,
+"owedToYou": 0, "pendingCount": 0 } }`. Only obligations involving the caller
+are returned. Pending and unpaid amounts count toward totals, paid amounts do
+not, and opposite obligations are never offset. No bank details are returned.
+
+Send a zero-byte body to report repayment (`{}` is rejected). The server takes
+the full amount from the obligation. Write responses contain `report` and
+`debt`; the debt list exposes the current pending report as `latestReport` so
+the creditor can use its ID to confirm or reject. No payment metadata or
+rejection reason is stored. Expense locking, reports, and obligation status
+changes commit atomically. A rejected report doesn't unlock the expense.
+
+| Obligation API status | MongoDB status |
+| --- | --- |
+| `unpaid` | `Outstanding` |
+| `pending` | `Pending Confirmation` |
+| `paid` | `Confirmed` |
+
+Report statuses are `pending`, `confirmed`, and `rejected`. A nonempty report
+body returns `400`; missing authentication returns `401`; membership or actor
+violations return `403`; missing or cross-group IDs return `404`; stale or
+duplicate transitions return `409`; database failures return `503`. See the
+[API reference](../../docs/api/API.md#debt-and-repayment-api) for response fields.
+
+### MongoDB setup and integration tests
+
+MongoDB must support multi-document transactions (for example, a replica set).
+From the repository root, run `python src/database/initialize.py` against the
+target database before enabling settlement. The script replaces the old unique
+report timestamp index with a non-unique index and enforces one pending report
+per obligation. Resolve any legacy non-string report IDs or duplicate pending
+reports before rerunning initialization.
+
+To verify transactions, configure `SPLITNEST_TEST_MONGO_URI` for an isolated
+replica-set test instance with permission to create and drop temporary
+databases, then run:
+
+```sh
+python -m pytest src/backend/tests/test_debts_mongo.py
+```
 
 ## Data model note
 
