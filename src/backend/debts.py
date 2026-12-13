@@ -6,12 +6,10 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, g, jsonify, request
 
 from .auth import login_required
+from .access_control import RepaymentForbidden, RepaymentNotFound, require_group, require_member
 from .errors import ApiError, validation_error
-from .groups import _require_active_membership, _require_group
 from .store import (
     ExpenseStore,
-    RepaymentForbidden,
-    RepaymentNotFound,
     RepaymentStateConflict,
 )
 
@@ -23,9 +21,9 @@ def _store() -> ExpenseStore:
 
 
 def _actor(group_id):
-    _require_group(group_id)
+    require_group(group_id)
     actor_id = g.current_user["id"]
-    _require_active_membership(group_id, actor_id)
+    require_member(group_id, actor_id)
     return actor_id
 
 

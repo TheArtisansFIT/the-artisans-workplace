@@ -19,7 +19,7 @@ export default function MembersTab({ group, expenses, currentUserId }) {
   const [removeError, setRemoveError] = useState('')
   const currentMember = { id: currentUserId, name: profile?.displayName ?? currentUserId }
   const inviteUrl = `${window.location.origin}/join/${group.inviteToken}`
-  const groupMembers = getMembers(group.memberIds, currentMember)
+  const groupMembers = group.members ?? getMembers(group.memberIds, currentMember)
   const list = groupExpenses(expenses, group.id)
   const total = list.reduce((sum, expense) => sum + expense.amount, 0)
   const isOrganizer = group.organizerId === currentUserId

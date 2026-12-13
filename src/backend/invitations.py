@@ -6,18 +6,15 @@ import secrets
 from datetime import datetime, timezone
 from typing import Any
 
-from flask import Blueprint, current_app, g, jsonify
+from flask import Blueprint, g, jsonify
 
+from .access_control import get_group_store
 from .auth import login_required
 from .errors import ApiError
 from .groups import _group_summary, _invitation_expires_at, _is_expired
-from .store import DuplicateMembershipError, GroupStore
+from .store import DuplicateMembershipError, GroupCapacityError
 
 invitations_bp = Blueprint("invitations", __name__, url_prefix="/api/invitations")
-
-
-def get_group_store() -> GroupStore:
-    return current_app.extensions["group_store"]
 
 
 def _public_membership(membership: dict[str, Any]) -> dict[str, Any]:
@@ -109,7 +106,9 @@ def join_invitation(join_code: str):
     }
 
     try:
-        store.create_membership(membership)
+        store.create_membership(membership, enforce_capacity=True)
+    except GroupCapacityError as exc:
+        raise ApiError(409, "This group has reached its member capacity.", "conflict") from exc
     except DuplicateMembershipError:
         existing = store.find_membership(group["id"], user_id)
         if existing is None:

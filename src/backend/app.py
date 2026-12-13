@@ -10,19 +10,18 @@ from flask import Flask, Response, jsonify, request
 from pymongo.errors import PyMongoError
 from werkzeug.exceptions import HTTPException
 
-# origin/main (ce12f4d) added an eager Mongo ping here. Disabled: importing
-# database.connection raises ValueError when no MONGO_URI/MONGODB_URI is set,
-# which breaks importing backend.app and the test suite.
-# from database.connection import ping_server
+from database.connection import connect_database
 
 from .auth import auth_bp, seed_demo_user
 from .debts import debts_bp
 from .errors import ApiError
 from .expenses import expenses_bp
 from .groups import groups_bp
-from .store import build_expense_store, build_group_store, build_user_store
+from .store import (
+    MemoryExpenseStore, MemoryGroupStore, MemoryUserStore,
+    MongoExpenseStore, MongoGroupStore, MongoUserStore,
+)
 from .users import users_bp
-from database.connection import ping_server
 from .invitations import invitations_bp
 
 def _split_origins(value: str) -> list[str]:
@@ -31,11 +30,6 @@ def _split_origins(value: str) -> list[str]:
 
 def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(__name__)
-
-    # try:
-    #     ping_server()
-    # except Exception:
-    #     pass
 
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "splitnest-local-development-secret"),
@@ -66,23 +60,33 @@ def create_app(test_config: dict | None = None) -> Flask:
     )
     if test_config:
         app.config.update(test_config)
-    print("MONGO_URI loaded:", bool(app.config.get("MONGO_URI")))
-    print("MONGO_DB_NAME:", app.config.get("MONGO_DB_NAME"))
-    print("USER_STORE:", app.config.get("USER_STORE"))
+    uri = (app.config.get("MONGO_URI") or "").strip()
+    use_memory = app.config["USER_STORE"] == "memory" or (app.testing and not uri)
+    database = None
+    try:
+        if use_memory:
+            stores = MemoryUserStore(), MemoryGroupStore(), MemoryExpenseStore()
+        else:
+            if not uri:
+                raise RuntimeError(
+                    "MongoDB is not configured. Set MONGODB_URI or MONGO_URI, "
+                    "or set USER_STORE=memory for temporary local data."
+                )
+            database = connect_database(uri, app.config["MONGO_DB_NAME"])
+            stores = (
+                MongoUserStore(db=database),
+                MongoGroupStore(db=database),
+                MongoExpenseStore(database),
+            )
 
-    if app.config.get("MONGO_URI"):
-        ping_server()
-    store = build_user_store(app)
-    app.extensions["user_store"] = store
-
-    group_store = build_group_store(app)
-    app.extensions["group_store"] = group_store
-
-    expense_store = build_expense_store(app)
-    app.extensions["expense_store"] = expense_store
-
-    if app.config.get("SEED_DEMO_USER"):
-        seed_demo_user(store)
+        user_store, group_store, expense_store = stores
+        app.extensions.update(user_store=user_store, group_store=group_store, expense_store=expense_store)
+        if app.config.get("SEED_DEMO_USER"):
+            seed_demo_user(user_store)
+    except Exception:
+        if database is not None:
+            database.client.close()
+        raise
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(users_bp)
@@ -93,7 +97,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.get("/health")
     def health() -> Response:
-        store_type = "mongodb" if app.config.get("MONGO_URI") else "memory"
+        store_type = "memory" if use_memory else "mongodb"
         return jsonify(status="ok", storage=store_type)
 
     @app.errorhandler(ApiError)

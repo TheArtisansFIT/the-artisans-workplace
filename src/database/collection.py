@@ -59,6 +59,9 @@ groups_validator = {
             "bsonType": "int",
             "minimum": 2
         },
+        "membership_revision": {
+            "bsonType": ["int", "long"]
+        },
         "created_at": {
             "bsonType": "date"
         }

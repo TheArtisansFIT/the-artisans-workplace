@@ -23,6 +23,24 @@ export function findGroup(groups, groupId) {
   return groups.find((group) => group.id === groupId) ?? null
 }
 
+export function isApiGroup(group) {
+  return group?.source === 'api' || group?.id.startsWith('grp_')
+}
+
+export function previewApiInvitation(code) {
+  return request(`/invitations/${encodeURIComponent(code)}`)
+}
+
+export async function joinApiInvitation(code) {
+  const { group, membership } = await request(`/invitations/${encodeURIComponent(code)}/join`, { method: 'POST' })
+  return { ...group, source: 'api', organizerId: group.creatorId, memberIds: [membership.userId], inviteToken: code }
+}
+
+export async function fetchGroupMembers(groupId) {
+  const { members } = await request(`/groups/${encodeURIComponent(groupId)}/members`)
+  return members.map(({ userId, displayName, role, joinedAt }) => ({ id: userId, name: displayName || 'Member', role, joinedAt, color: '#5a4a87' }))
+}
+
 export function findGroupByInviteToken(groups, inviteToken) {
   const mappedGroupId = inviteTokenLookup[inviteToken]
   return (
@@ -54,6 +72,7 @@ export async function createGroupInApi({ name, description }) {
   const group = result.group
   return {
     id: group.id,
+    source: 'api',
     name: group.name,
     description: group.description,
     currency: 'VND',
