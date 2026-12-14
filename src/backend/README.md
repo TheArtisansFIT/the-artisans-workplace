@@ -387,8 +387,34 @@ data model.
 The validators were previously inconsistent: some records expected MongoDB
 `ObjectId` values while the backend generated string IDs. All reference fields
 now use strings. `src/database/initialize.py` refreshes validators on existing
-collections with `collMod`; if an existing development database has documents
-that violate the new schema, drop and recreate it before rerunning the script.
+collections with `collMod`. For the collections with updated input bounds,
+initialization checks existing documents against the target schema and reports
+violations before changing validators. Review and reconcile violations before
+rerunning it.
+
+### Backfill expense shares on existing databases
+
+`expense_shares` stores one BSON `long` allocation per selected participant,
+keyed by `(expense_id, participant_id)`. Expense create, edit and delete write
+the expense, shares and obligations in the same transaction. Expense amounts
+are capped at 1,000,000,000 VND per expense.
+
+For an existing MongoDB database, pause expense writes, then run these commands
+from the repository root against the intended database:
+
+```sh
+python -m src.database.migrate_expense_shares
+python src/database/initialize.py
+python -m src.database.migrate_expense_shares --apply
+python -m src.database.migrate_expense_shares
+```
+
+The first and final commands are read-only. Resolve reported anomalies before
+applying. The backfill copies recorded obligation amounts, derives the payer's
+allocation only when the payer participated, and preserves locks and repayment
+history. The final command should report zero missing shares. Deploy the backend
+that reads `shares` before resuming writes; prevent old writers from modifying
+backfilled expenses. For an empty database, only initialization is needed.
 
 ## Configuration
 

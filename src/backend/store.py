@@ -10,6 +10,9 @@ from pymongo.errors import DuplicateKeyError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
+from database.expense_shares import expense_share_document
+
+from .errors import ApiError
 from .expense_rules import require_non_payer
 from .access_control import RepaymentNotFound, require_repayment_actor
 from .split_calculator import calculate_shares
@@ -586,8 +589,7 @@ class ExpenseStore(Protocol):
     def create_expense(
         self,
         expense: dict[str, Any],
-        obligations: list[dict[str, Any]],
-    ) -> None: ...
+    ) -> ExpenseSnapshot: ...
 
     def find_expense(self, expense_id: str) -> dict[str, Any] | None: ...
 
@@ -666,6 +668,15 @@ def _build_obligations(
     return obligations
 
 
+def _allocate_expense(expense: dict[str, Any]) -> ExpenseSnapshot:
+    require_non_payer(expense["paidBy"], expense["participantIds"])
+    shares = calculate_shares(expense["amount"], expense["participantIds"])
+    return (
+        {**expense, "shares": [{"participantId": member, "amount": amount} for member, amount in shares.items()]},
+        _build_obligations(expense, shares, expense["createdAt"]),
+    )
+
+
 class MemoryExpenseStore:
     """Thread-safe expense store used for local development and tests."""
 
@@ -678,29 +689,35 @@ class MemoryExpenseStore:
     def create_expense(
         self,
         expense: dict[str, Any],
-        obligations: list[dict[str, Any]],
-    ) -> None:
+    ) -> ExpenseSnapshot:
         with self._lock:
-            self._expenses[expense["id"]] = dict(expense)
+            expense, obligations = _allocate_expense(expense)
+            self._expenses[expense["id"]] = self._copy_expense(expense)
             for obligation in obligations:
                 self._obligations[obligation["id"]] = dict(obligation)
+            return expense, obligations
+
+    @staticmethod
+    def _copy_expense(expense):
+        return {**expense, "participantIds": list(expense["participantIds"]),
+                "shares": [dict(share) for share in expense["shares"]]}
 
     def find_expense(self, expense_id: str) -> dict[str, Any] | None:
         with self._lock:
             expense = self._expenses.get(expense_id)
-            return dict(expense) if expense else None
+            return self._copy_expense(expense) if expense else None
 
     def find_expense_with_obligations(self, expense_id: str) -> ExpenseSnapshot | None:
         with self._lock:
             expense = self._expenses.get(expense_id)
             if expense is None:
                 return None
-            return dict(expense), self.list_obligations_for_expense(expense_id)
+            return self._copy_expense(expense), self.list_obligations_for_expense(expense_id)
 
     def list_expenses(self, group_id: str) -> list[dict[str, Any]]:
         with self._lock:
             expenses = [
-                dict(expense)
+                self._copy_expense(expense)
                 for expense in self._expenses.values()
                 if expense["groupId"] == group_id
             ]
@@ -727,14 +744,9 @@ class MemoryExpenseStore:
             if expense is None:
                 return None
             self._require_unlocked(expense)
-            expense = {**expense, **changes}
-            require_non_payer(expense["paidBy"], expense["participantIds"])
-            obligations = _build_obligations(
-                expense, calculate_shares(expense["amount"], expense["participantIds"]),
-                expense["createdAt"],
-            )
+            expense, obligations = _allocate_expense({**expense, **changes})
 
-            self._expenses[expense_id] = expense
+            self._expenses[expense_id] = self._copy_expense(expense)
             self._obligations = {
                 oid: obligation
                 for oid, obligation in self._obligations.items()
@@ -742,7 +754,7 @@ class MemoryExpenseStore:
             }
             for obligation in obligations:
                 self._obligations[obligation["id"]] = dict(obligation)
-            return dict(expense), obligations
+            return expense, obligations
 
     def delete_expense(self, expense_id: str) -> bool:
         with self._lock:
@@ -836,6 +848,7 @@ class MongoExpenseStore:
     def __init__(self, db) -> None:
         self._client = db.client
         self._expenses = db["expenses"]
+        self._shares = db["expense_shares"]
         self._obligations = db["repayment_obligations"]
         self._reports = db["repayment_reports"]
         self._expenses.create_index([("group_id", 1), ("created_at", 1)])
@@ -909,13 +922,38 @@ class MongoExpenseStore:
     def create_expense(
         self,
         expense: dict[str, Any],
-        obligations: list[dict[str, Any]],
-    ) -> None:
+    ) -> ExpenseSnapshot:
+        expense, obligations = _allocate_expense(expense)
+
         def write(session):
             self._expenses.insert_one(self._to_expense_document(expense), session=session)
+            self._insert_shares(expense, session)
             self._insert_obligations(obligations, session)
+            return expense, obligations
 
-        self._transaction(write)
+        return self._transaction(write)
+
+    def _insert_shares(self, expense, session):
+        self._shares.insert_many(
+            [expense_share_document(expense["id"], share["participantId"], share["amount"])
+             for share in expense["shares"]], session=session,
+        )
+
+    def _attach_shares(self, expenses, session):
+        if not expenses:
+            return
+        by_id = {expense["id"]: expense for expense in expenses}
+        for expense in expenses:
+            expense["shares"] = []
+        for row in self._shares.find({"expense_id": {"$in": list(by_id)}}, session=session):
+            by_id[row["expense_id"]]["shares"].append(
+                {"participantId": row["participant_id"], "amount": int(row["share_amount"])}
+            )
+        for expense in expenses:
+            expense["shares"].sort(key=lambda share: share["participantId"])
+            if ({share["participantId"] for share in expense["shares"]} != set(expense["participantIds"])
+                    or sum(share["amount"] for share in expense["shares"]) != expense["amount"]):
+                raise ApiError(503, "Expense shares are unavailable.", "database_unavailable")
 
     def _transaction(self, operation):
         with self._client.start_session() as session:
@@ -937,17 +975,20 @@ class MongoExpenseStore:
             expense = self._to_expense(self._expenses.find_one({"_id": expense_id}, session=session))
             if expense is None:
                 return None
+            self._attach_shares([expense], session)
             return expense, self.list_obligations_for_expense(expense_id, session=session)
 
         return self._transaction(read)
 
     def list_expenses(self, group_id: str) -> list[dict[str, Any]]:
-        return [
-            self._to_expense(document)
-            for document in self._expenses.find(
-                {"group_id": group_id}
-            ).sort("created_at", -1)
-        ]
+        def read(session):
+            expenses = [self._to_expense(document) for document in self._expenses.find(
+                {"group_id": group_id}, session=session,
+            ).sort("created_at", -1)]
+            self._attach_shares(expenses, session)
+            return expenses
+
+        return self._transaction(read)
 
     def list_obligations_for_expense(
         self, expense_id: str, *, session=None
@@ -964,8 +1005,7 @@ class MongoExpenseStore:
             expense = self._find_unlocked_expense(expense_id, session)
             if expense is None:
                 return None
-            updated = {**expense, **changes}
-            require_non_payer(updated["paidBy"], updated["participantIds"])
+            updated, obligations = _allocate_expense({**expense, **changes})
             document = self._to_expense_document(updated)
             document.pop("_id")
             result = self._expenses.update_one(
@@ -975,10 +1015,8 @@ class MongoExpenseStore:
             if result.matched_count != 1:
                 raise ExpenseLockedError
             self._obligations.delete_many({"expense_id": expense_id}, session=session)
-            obligations = _build_obligations(
-                updated, calculate_shares(updated["amount"], updated["participantIds"]),
-                updated["createdAt"],
-            )
+            self._shares.delete_many({"expense_id": expense_id}, session=session)
+            self._insert_shares(updated, session)
             self._insert_obligations(obligations, session)
             return updated, obligations
 
@@ -994,6 +1032,7 @@ class MongoExpenseStore:
             if result.deleted_count != 1:
                 raise ExpenseLockedError
             self._obligations.delete_many({"expense_id": expense_id}, session=session)
+            self._shares.delete_many({"expense_id": expense_id}, session=session)
             return True
 
         return self._transaction(write)

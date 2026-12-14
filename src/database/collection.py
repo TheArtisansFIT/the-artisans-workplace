@@ -1,3 +1,5 @@
+EXPENSE_DESCRIPTION_MAX = 255
+EXPENSE_AMOUNT_MAX = 1_000_000_000
 
 users_validator = {
     "bsonType": "object",
@@ -8,11 +10,12 @@ users_validator = {
         },
         "email": {
             "bsonType": "string",
-            "maxLength": 255,
+            "maxLength": 254,
             "pattern": "^[^@]+@[^@]+\\.[^@]+$"
         },
         "display_name": {
             "bsonType": "string",
+            "minLength": 2,
             "maxLength": 100
         },
         "hashed_password": {
@@ -21,14 +24,17 @@ users_validator = {
         },
         "bank_name": {
             "bsonType": "string",
+            "minLength": 1,
             "maxLength": 100
         },
         "account_number": {
             "bsonType": "string",
-            "maxLength": 50
+            "minLength": 4,
+            "maxLength": 40
         },
         "account_holder": {
             "bsonType": "string",
+            "minLength": 2,
             "maxLength": 100
         },
         "created_at": {
@@ -49,6 +55,7 @@ groups_validator = {
         },
         "display_name": {
             "bsonType": "string",
+            "minLength": 2,
             "maxLength": 100
         },
         "description": {
@@ -139,11 +146,13 @@ expenses_validator = {
         },
         "description": {
             "bsonType": "string",
-            "maxLength": 120
+            "minLength": 1,
+            "maxLength": EXPENSE_DESCRIPTION_MAX
         },
         "total_amount": {
             "bsonType": "long",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": EXPENSE_AMOUNT_MAX
         },
         "date": {
             "bsonType": "string",
@@ -169,6 +178,17 @@ expenses_validator = {
             "bsonType": "bool"
         }
     }
+}
+
+expense_shares_validator = {
+    "bsonType": "object",
+    "required": ["_id", "expense_id", "participant_id", "share_amount"],
+    "properties": {
+        "_id": {"bsonType": "string"},
+        "expense_id": {"bsonType": "string"},
+        "participant_id": {"bsonType": "string"},
+        "share_amount": {"bsonType": "long", "minimum": 0, "maximum": EXPENSE_AMOUNT_MAX},
+    },
 }
 
 repayment_obligations_validator = {
@@ -197,7 +217,8 @@ repayment_obligations_validator = {
         },
         "share_amount": {
             "bsonType": "long",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": EXPENSE_AMOUNT_MAX
         },
         "status": {
             "bsonType": "string",

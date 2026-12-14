@@ -2,6 +2,7 @@ import { initialExpenses } from '../data/seedData.js'
 import { request } from './httpClient.js'
 import { splitEqually } from '../utils/split.js'
 import { createId } from '../utils/id.js'
+import { parseExpenseAmount } from '../utils/inputValidation.js'
 
 export function listInitialExpenses() {
   return initialExpenses
@@ -14,9 +15,11 @@ function normalizeExpense(expense) {
 }
 
 function normalizeValues(values) {
+  const amount = parseExpenseAmount(values.amount)
+  if (amount === null) throw new Error('Enter a valid whole VND amount.')
   return {
     description: values.description.trim(),
-    amount: Number(values.amount),
+    amount,
     date: values.date,
     paidBy: values.paidBy,
     participantIds: [...values.participantIds],

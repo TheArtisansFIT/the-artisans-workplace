@@ -124,6 +124,63 @@ def test_create_expense_split_distributes_remainder(client, auth_headers, expens
         assert updated.json["expense"]["obligations"][0]["amount"] == 50001
 
 
+def test_expense_share_lifecycle(client, auth_headers, expense_payload, seeded_app):
+    result = create_expense(client, dict(expense_payload, amount=1), auth_headers)
+    assert result.status_code == 201
+    expense = result.json["expense"]
+    url = f"/api/groups/grp_test/expenses/{expense['id']}"
+    shares = [{"participantId": "usr_other", "amount": 1}, {"participantId": "usr_test", "amount": 0}]
+    assert expense["shares"] == shares
+    assert client.get(url, headers=auth_headers).json["expense"]["shares"] == shares
+    listed = client.get("/api/groups/grp_test/expenses", headers=auth_headers).json["expenses"][0]
+    assert listed["shares"] == shares and "obligations" not in listed
+
+    edited = client.put(url, headers=auth_headers, json={"amount": 3, "participantIds": ["usr_other"]})
+    assert edited.status_code == 200
+    updated = edited.json["expense"]
+    assert updated["shares"] == [{"participantId": "usr_other", "amount": 3}]
+    assert updated["obligations"][0]["amount"] == 3
+    assert client.get(url, headers=auth_headers).json == edited.json
+
+    assert client.delete(url, headers=auth_headers).status_code == 204
+    store = seeded_app.extensions["expense_store"]
+    assert store.find_expense_with_obligations(expense["id"]) is None
+    assert store.list_obligations_for_expense(expense["id"]) == []
+
+
+def test_expense_amount_and_description_limits_round_trip(client, auth_headers, expense_payload):
+    description = "ế" * 254 + "\U0001f600"
+    result = create_expense(client, dict(expense_payload, amount=1_000_000_000, description=f" {description} "), auth_headers)
+    assert result.status_code == 201
+    expense = result.json["expense"]
+    assert expense["description"] == description and expense["amount"] == 1_000_000_000
+    assert sum(share["amount"] for share in expense["shares"]) == expense["amount"]
+    document = MongoExpenseStore._to_expense_document(expense)
+    assert isinstance(document["total_amount"], Int64)
+    assert MongoExpenseStore._to_expense(document)["amount"] == expense["amount"]
+    edited = client.put(f"/api/groups/grp_test/expenses/{expense['id']}", headers=auth_headers,
+                        json={"description": "x", "amount": 999_999_999})
+    assert edited.status_code == 200
+    assert sum(share["amount"] for share in edited.json["expense"]["shares"]) == 999_999_999
+
+
+@pytest.mark.parametrize("field,value", [
+    ("amount", 0), ("amount", 1_000_000_001), ("amount", None), ("amount", True),
+    ("amount", "123"), ("amount", 1.25), ("amount", 1.0),
+    ("description", "   "), ("description", "x" * 256),
+])
+def test_expense_bounds_rejected_on_create_and_edit(client, auth_headers, expense_payload, field, value):
+    invalid = create_expense(client, {**expense_payload, field: value}, auth_headers)
+    assert invalid.status_code == 400 and field in invalid.json["error"]["fields"]
+    assert client.get("/api/groups/grp_test/expenses", headers=auth_headers).json == {"expenses": []}
+    valid = create_expense(client, expense_payload, auth_headers)
+    assert valid.status_code == 201
+    url = f"/api/groups/grp_test/expenses/{valid.json['expense']['id']}"
+    rejected = client.put(url, json={field: value}, headers=auth_headers)
+    assert rejected.status_code == 400 and field in rejected.json["error"]["fields"]
+    assert client.get(url, headers=auth_headers).json == valid.json
+
+
 @pytest.mark.parametrize("initial_participants,changes,field", [
     (["usr_test", "usr_other"], {"participantIds": ["usr_test"]}, "participantIds"),
     (["usr_other"], {"paidBy": "usr_other"}, "participantIds"),

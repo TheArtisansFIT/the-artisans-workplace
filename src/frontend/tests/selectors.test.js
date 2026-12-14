@@ -81,3 +81,12 @@ describe('debtStatusMeta', () => {
     expect(debtStatusMeta('unpaid')).toEqual({ label: 'Unpaid', tone: 'unpaid' })
   })
 })
+test('stored allocations override recomputation, including zero and absent shares', () => {
+  const expense = {
+    amount: 3, paidBy: 'a', participantIds: ['a', 'b', 'z'],
+    shares: [{ participantId: 'a', amount: 1 }, { participantId: 'b', amount: 0 }, { participantId: 'z', amount: 2 }],
+  }
+  expect(userShare(expense, 'z')).toBe(2)
+  expect(userShare(expense, 'b')).toBe(0)
+  expect(userShare(expense, 'other')).toBe(0)
+})

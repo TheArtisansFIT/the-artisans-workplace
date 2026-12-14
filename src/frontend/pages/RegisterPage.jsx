@@ -43,18 +43,22 @@ export default function RegisterPage() {
 
   const validate = () => {
     const nextErrors = {}
-    if (values.displayName.trim().length < 2) {
+    if (characterCount(values.displayName.trim()) < 2) {
       nextErrors.displayName = 'Enter a display name with at least 2 characters.'
+    } else if (characterCount(values.displayName.trim()) > 100) {
+      nextErrors.displayName = 'Use 100 characters or fewer for the display name.'
     }
     if (!values.email.trim()) {
       nextErrors.email = 'Enter your email address.'
-    } else if (!EMAIL_PATTERN.test(values.email.trim())) {
+    } else if (characterCount(values.email.trim().toLowerCase()) > 254 || !EMAIL_PATTERN.test(values.email.trim())) {
       nextErrors.email = 'Enter a valid email address, for example minh@example.com.'
     }
     if (!values.password) {
       nextErrors.password = 'Create a password.'
-    } else if (values.password.length < 6) {
+    } else if (characterCount(values.password) < 6) {
       nextErrors.password = 'Use at least 6 characters.'
+    } else if (characterCount(values.password) > 128) {
+      nextErrors.password = 'Use 128 characters or fewer.'
     }
     if (!values.confirmPassword) {
       nextErrors.confirmPassword = 'Confirm your password.'
@@ -232,3 +236,4 @@ export default function RegisterPage() {
     </AuthLayout>
   )
 }
+import { characterCount } from '../utils/inputValidation.js'
