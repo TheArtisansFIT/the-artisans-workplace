@@ -55,6 +55,11 @@ export async function fetchGroupExpenses(groupId) {
   return (result.expenses ?? []).map(normalizeExpense)
 }
 
+export async function fetchExpenseDetails(groupId, expenseId) {
+  const { expense } = await request(`/groups/${encodeURIComponent(groupId)}/expenses/${encodeURIComponent(expenseId)}`)
+  return normalizeExpense(expense)
+}
+
 export async function saveExpense(groupId, values) {
   const result = await request(
     `/groups/${encodeURIComponent(groupId)}/expenses`,

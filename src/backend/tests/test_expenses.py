@@ -113,18 +113,33 @@ def test_create_expense_uc09(client, auth_headers, expense_payload):
 
 
 def test_create_expense_split_distributes_remainder(client, auth_headers, expense_payload):
-    payload = dict(
-        expense_payload,
-        amount=100000,
-        participantIds=["usr_test", "usr_other"],
-        paidBy="usr_other",
-    )
-    response = create_expense(client, payload, auth_headers)
-    assert response.status_code == 201
-    obligations = response.get_json()["expense"]["obligations"]
-    amounts = {o["debtorId"]: o["amount"] for o in obligations}
-    # usr_other paid, so only usr_test owes a share.
-    assert amounts == {"usr_test": 50000}
+    for ids in (["usr_test", "usr_other"], ["usr_other", "usr_test"]):
+        response = create_expense(client, dict(expense_payload, amount=100001, participantIds=ids), auth_headers)
+        assert response.status_code == 201
+        expense = response.json["expense"]
+        assert expense["obligations"][0]["amount"] == 50001
+        updated = client.put(f"/api/groups/grp_test/expenses/{expense['id']}",
+                             headers=auth_headers, json={"participantIds": ids[::-1]})
+        assert updated.status_code == 200
+        assert updated.json["expense"]["obligations"][0]["amount"] == 50001
+
+
+@pytest.mark.parametrize("initial_participants,changes,field", [
+    (["usr_test", "usr_other"], {"participantIds": ["usr_test"]}, "participantIds"),
+    (["usr_other"], {"paidBy": "usr_other"}, "participantIds"),
+    (["usr_other"], {"amount": None}, "amount"),
+])
+def test_invalid_partial_edit_leaves_expense_unchanged(
+    client, auth_headers, expense_payload, initial_participants, changes, field
+):
+    before = create_expense(client, dict(expense_payload, participantIds=initial_participants), auth_headers)
+    assert before.status_code == 201
+    url = f"/api/groups/grp_test/expenses/{before.json['expense']['id']}"
+    response = client.put(url, headers=auth_headers, json=changes)
+    assert response.status_code == 400
+    assert response.json["error"]["code"] == "validation_error"
+    assert field in response.json["error"]["fields"]
+    assert client.get(url, headers=auth_headers).json == before.json
 
 
 def test_create_expense_payer_can_be_another_member(client, auth_headers, expense_payload):
@@ -153,6 +168,7 @@ def test_create_expense_rejects_validation_errors(
             "participantIds",
         ),
         ({**expense_payload, "participantIds": []}, "participantIds"),
+        ({**expense_payload, "participantIds": ["usr_test", "usr_test"]}, "participantIds"),
     ]
     for payload, field in cases:
         response = create_expense(client, payload, auth_headers)
@@ -290,12 +306,12 @@ def test_delete_expense_rejects_non_creator(
 def test_create_expense_keeps_zero_share_obligation(client, auth_headers, expense_payload):
     # 1 dong split between two members: the payer takes the remainder and the
     # other participant's share is 0, but an obligation is still created.
-    payload = dict(expense_payload, amount=1, paidBy="usr_test")
+    payload = dict(expense_payload, amount=1, paidBy="usr_other")
     response = create_expense(client, payload, auth_headers)
     assert response.status_code == 201
     obligations = response.get_json()["expense"]["obligations"]
     assert len(obligations) == 1
-    assert obligations[0]["debtorId"] == "usr_other"
+    assert obligations[0]["debtorId"] == "usr_test"
     assert obligations[0]["amount"] == 0
 
 

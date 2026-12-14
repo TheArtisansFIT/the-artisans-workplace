@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Pencil, Trash2 } from 'lucide-react'
 import Avatar from '../ui/Avatar.jsx'
@@ -8,26 +8,40 @@ import Modal from '../ui/Modal.jsx'
 import Notice from '../ui/Notice.jsx'
 import { useData } from '../../context/DataContext.jsx'
 import { getMember } from '../../services/memberService.js'
+import { fetchExpenseDetails } from '../../services/expenseService.js'
 import { formatDate, formatVND } from '../../utils/format.js'
-import { debtStatusMeta } from '../../utils/selectors.js'
+import { debtStatusMeta, userShare } from '../../utils/selectors.js'
 
 export default function ExpenseDetailsModal() {
   const { groupId, expenseId } = useParams()
   const navigate = useNavigate()
-  const { getGroup, expenses, debts, deleteExpense, currentUserId, profile } = useData()
+  const { getGroup, expenses, debts, deleteExpense, currentUserId, profile, apiGroupIds } = useData()
   const currentMember = { id: currentUserId, name: profile?.displayName ?? currentUserId }
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteError, setDeleteError] = useState('')
   const [isDeleting, setIsDeleting] = useState(false)
   const group = getGroup(groupId)
-  const expense = expenses.find((item) => item.id === expenseId)
+  const listed = expenses.find((item) => item.groupId === groupId && item.id === expenseId)
+  const isApiGroup = apiGroupIds.has(groupId)
+  const [detail, setDetail] = useState(null)
+  useEffect(() => {
+    if (!isApiGroup || !listed) return undefined
+    let active = true
+    fetchExpenseDetails(groupId, expenseId).then(
+      (expense) => { if (active) setDetail({ listed, expense }) },
+      (error) => { if (active) setDetail({ listed, error: error.message }) },
+    )
+    return () => { active = false }
+  }, [isApiGroup, groupId, expenseId, listed])
+  const expense = isApiGroup ? (detail?.listed === listed ? detail?.expense : null) : listed
 
   const close = () => navigate(`/groups/${groupId}?tab=expenses`)
 
   if (!expense) {
+    const loading = isApiGroup && listed && detail?.listed !== listed
     return (
-      <Modal title="Expense not found" onClose={close}>
-        <Notice tone="error">This expense is no longer available.</Notice>
+      <Modal title={loading ? 'Loading expense…' : 'Expense unavailable'} onClose={close}>
+        {!loading && <Notice tone="error">{detail?.listed === listed ? detail?.error ?? 'This expense is no longer available.' : 'This expense is no longer available.'}</Notice>}
       </Modal>
     )
   }
@@ -171,7 +185,7 @@ export default function ExpenseDetailsModal() {
                       </span>
                     </div>
                   </td>
-                  <td className="amount">{formatVND(debt?.amount ?? equalShare)}</td>
+                  <td className="amount">{formatVND(userShare(expense, memberId))}</td>
                   <td>
                     {isPayer ? 'Payer' : debt ? `Owes ${payer?.name ?? expense.paidBy}` : 'No debt recorded'}
                   </td>

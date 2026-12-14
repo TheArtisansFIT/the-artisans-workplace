@@ -6,99 +6,47 @@ import Avatar from '../components/ui/Avatar.jsx'
 import Button from '../components/ui/Button.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useData } from '../context/DataContext.jsx'
-import { joinInvitation, previewInvitation } from '../services/groupService.js'
+import { findGroupByInviteToken, isApiGroup, previewApiInvitation } from '../services/groupService.js'
+import { getMember } from '../services/memberService.js'
 
 export default function JoinGroupPage() {
   const { inviteToken } = useParams()
   const { isAuthenticated, user } = useAuth()
-  const { currentUserId, groups, addGroup } = useData()
+  const { groups, currentUserId, joinGroup, joinServerGroup } = useData()
   const navigate = useNavigate()
 
-  const [group, setGroup] = useState(null)
-  const [alreadyMember, setAlreadyMember] = useState(false)
-  const [loading, setLoading] = useState(isAuthenticated)
-  const [error, setError] = useState(null)
-
+  const knownGroup = findGroupByInviteToken(groups, inviteToken)
+  const localGroup = knownGroup && !isApiGroup(knownGroup) ? knownGroup : null
+  const [preview, setPreview] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (localGroup || !isAuthenticated) return undefined
+    let active = true
+    previewApiInvitation(inviteToken).then(
+      (result) => { if (active) setPreview({ inviteToken, ...result }) },
+      (failure) => { if (active) setPreview({ inviteToken, error: failure.message }) },
+    )
+    return () => { active = false }
+  }, [inviteToken, isAuthenticated, localGroup, user?.id])
+  const currentPreview = preview?.inviteToken === inviteToken ? preview : null
+  const group = localGroup ?? currentPreview?.group
+  const isMember = localGroup?.memberIds.includes(currentUserId) ?? false
   const currentPath = `/join/${inviteToken}`
   const authLink = `/login?redirect=${encodeURIComponent(currentPath)}`
 
-  // Keep the joined group in local state so its workspace opens and its
-  // expenses are loaded from the API (like any other API-backed group).
-  const ensureGroup = useCallback(
-    (groupData) => {
-      if (!groupData) return
-      const exists = groups.some((item) => item.id === groupData.id)
-      if (exists) return
-      addGroup({
-        id: groupData.id,
-        name: groupData.name,
-        description: groupData.description ?? '',
-        currency: 'VND',
-        organizerId: groupData.creatorId,
-        memberIds: [currentUserId],
-        createdAt: new Date().toISOString().slice(0, 10),
-        inviteToken,
-      })
-    },
-    [groups, currentUserId, addGroup, inviteToken],
-  )
-
-  useEffect(() => {
-    let active = true
-
-    const load = async () => {
-      setLoading(true)
-      setError(null)
-      if (!isAuthenticated) {
-        setLoading(false)
-        return
-      }
-
-      try {
-        const data = await previewInvitation(inviteToken)
-        if (!active) return
-        setGroup(data.group ?? null)
-        setAlreadyMember(Boolean(data.alreadyMember))
-        if (data.alreadyMember && data.group) {
-          ensureGroup(data.group)
-        }
-      } catch (err) {
-        if (!active) return
-        if (err.status === 404) {
-          setGroup(null)
-          setError("This invite link is not valid or has expired.")
-        } else {
-          setError(err.message || "Couldn't load this invitation.")
-        }
-      } finally {
-        if (active) setLoading(false)
-      }
-    }
-
-    load()
-    return () => {
-      active = false
-    }
-  }, [inviteToken, isAuthenticated, ensureGroup])
-
   const handleJoin = async () => {
     if (!group) return
-    setError(null)
-    setLoading(true)
+    setBusy(true)
+    setError('')
     try {
-      const data = await joinInvitation(inviteToken)
-      if (data.group) {
-        ensureGroup(data.group)
-      }
-      navigate(`/groups/${data.group.id}?tab=expenses`, { replace: true })
-    } catch (err) {
-      setLoading(false)
-      if (err.status === 404) {
-        setGroup(null)
-        setError("This invite link is not valid or has expired.")
-      } else {
-        setError(err.message || "Couldn't join the group. Try again.")
-      }
+      if (localGroup) joinGroup(group.id)
+      else await joinServerGroup(inviteToken)
+      navigate(`/groups/${group.id}?tab=expenses`, { replace: true })
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -119,6 +67,17 @@ export default function JoinGroupPage() {
               You need a SplitNest account to join this group. After signing
               in, you will return to this invitation.
             </p>
+
+            {group && <div className="join-card__group">
+              <Avatar name={group.name} group size="lg" />
+              <div>
+                <strong>{group.name}</strong>
+                <span>
+                  Private group · {group.memberIds.length} members · Invited by{' '}
+                  {getMember(group.organizerId)?.name ?? group.organizerId}
+                </span>
+              </div>
+            </div>}
 
             <Button as={Link} to={authLink} block size="lg" iconRight={ArrowRight}>
               Sign in to continue
@@ -213,7 +172,9 @@ export default function JoinGroupPage() {
               <Avatar name={group.name} group size="lg" />
               <div>
                 <strong>{group.name}</strong>
-                <span>{group.description} · {group.memberCount} members</span>
+                <span>
+                  {group.description} · {group.memberCount ?? group.memberIds.length} members
+                </span>
               </div>
             </div>
 
@@ -228,15 +189,9 @@ export default function JoinGroupPage() {
               </div>
             </div>
 
-            <Button
-              block
-              size="lg"
-              onClick={handleJoin}
-              loading={loading}
-              disabled={loading}
-              iconRight={ArrowRight}
-            >
-              Join group
+            {error && <p role="alert">{error}</p>}
+            <Button block size="lg" disabled={busy} onClick={handleJoin} iconRight={ArrowRight}>
+              {currentPreview?.alreadyMember ? 'Open group' : 'Join group'}
             </Button>
             <Button as={Link} to="/groups" variant="ghost" block>
               Not now

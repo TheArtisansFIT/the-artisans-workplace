@@ -39,6 +39,7 @@ export const authService = {
   },
 
   me: () => request('/auth/me'),
+  profile: () => request('/users/me'),
 
   saveBankDetails: (body) =>
     request('/users/me/bank-details', {

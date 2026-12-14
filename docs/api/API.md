@@ -51,8 +51,10 @@ Missing, invalid, or expired tokens return `401 unauthorized`.
 
 - IDs are application strings such as `usr_...`, `grp_...`, and `mem_...`.
 - Money is whole VND integers only.
-- No response includes passwords, hashes, or tokens.
-- Bank details are only returned to the account owner through their profile.
+- Responses never include passwords or password hashes. Only successful
+  registration and login return a session token.
+- Bank details are returned only to the caller through `GET /api/users/me`
+  and their own bank-detail update or deletion responses. Auth routes omit them.
 - Group, invitation, expense, and member-list responses never include bank
   details.
 
@@ -143,8 +145,7 @@ Create an account and return a session token.
     "id": "usr_...",
     "displayName": "Minh",
     "email": "minh@example.com",
-    "memberSince": "2026-11-21",
-    "bankDetails": null
+    "memberSince": "2026-11-21"
   }
 }
 ```
@@ -185,8 +186,7 @@ Sign in with email and password.
     "id": "usr_...",
     "displayName": "Minh",
     "email": "minh@example.com",
-    "memberSince": "2026-11-21",
-    "bankDetails": null
+    "memberSince": "2026-11-21"
   }
 }
 ```
@@ -226,7 +226,7 @@ End the current session by invalidating the token.
 **Status:** implemented  
 **Traceability:** FR-03, UC-02, NFR-02
 
-Return the signed-in profile.
+Return the signed-in account identity for session restoration.
 
 **Auth:** required
 
@@ -238,8 +238,7 @@ Return the signed-in profile.
     "id": "usr_...",
     "displayName": "Minh",
     "email": "minh@example.com",
-    "memberSince": "2026-11-21",
-    "bankDetails": null
+    "memberSince": "2026-11-21"
   }
 }
 ```
@@ -250,18 +249,22 @@ Return the signed-in profile.
 | --- | --- | --- |
 | 401 | `unauthorized` | Missing or invalid token |
 
-**Privacy:** Bank details are returned only for the caller's own profile.
+**Privacy:** This endpoint does not return bank details or a token.
 
 ### GET /api/users/me
 
 **Status:** implemented  
 **Traceability:** FR-03, UC-02, NFR-02
 
-Alias of `GET /api/auth/me`.
+Return the caller's own profile, including their saved bank details (UC-04, NFR-12).
 
 **Auth:** required
 
-**Success — 200** — same shape as `GET /api/auth/me`.
+**Success — 200** — `{ "user": ... }`, with the identity fields from
+`GET /api/auth/me` plus the flat `bankName`, `accountNumber`, and `accountHolder`
+fields. Each is `null` when no bank details are saved.
+
+**Errors:** `401 unauthorized` for a missing or invalid token.
 
 ### PUT / PATCH /api/users/me/bank-details
 
@@ -294,11 +297,9 @@ Field rules: `bankName` 1–100 characters, `accountNumber` 4–40 characters,
     "displayName": "Minh",
     "email": "minh@example.com",
     "memberSince": "2026-11-21",
-    "bankDetails": {
-      "bankName": "Example Bank",
-      "accountNumber": "0000000000",
-      "accountHolder": "EXAMPLE HOLDER"
-    }
+    "bankName": "Example Bank",
+    "accountNumber": "0000000000",
+    "accountHolder": "EXAMPLE HOLDER"
   }
 }
 ```
@@ -331,7 +332,9 @@ Remove the caller's saved bank details.
     "displayName": "Minh",
     "email": "minh@example.com",
     "memberSince": "2026-11-21",
-    "bankDetails": null
+    "bankName": null,
+    "accountNumber": null,
+    "accountHolder": null
   }
 }
 ```
@@ -519,7 +522,7 @@ Returns the existing membership with `alreadyMember: true`. No duplicate
 membership is created.
 
 A former member whose old membership is `Left` or `Removed` receives a new
-`Active` membership while the old record is preserved.
+`Active` membership if capacity is available, while the old record is preserved.
 
 **Errors**
 
@@ -527,6 +530,7 @@ A former member whose old membership is `Left` or `Removed` receives a new
 | --- | --- | --- |
 | 401 | `unauthorized` | Missing or invalid token |
 | 404 | `not_found` | Unknown or expired join code; no membership is created |
+| 409 | `conflict` | The active member count has reached `maxMember`; existing active members still get `200` |
 
 **Privacy:** No bank details are returned.
 
@@ -579,7 +583,7 @@ Protected routes expect `Authorization: Bearer <token>`.
 
 Money is whole VND. Shares are computed by equal split: each participant gets
 `floor(amount / n)`, and the remainder is handed out one đồng at a time in
-participant order (see gaps below). Each non-payer participant gets one
+fixed member-ID order (FR-21). Each non-payer participant gets one
 repayment obligation for their share, including a `0` share; the payer gets
 none.
 
@@ -590,7 +594,7 @@ repayment report locks the expense against edits and deletion, even if rejected.
 **Field rules (create):** `description` required, 1–120 characters; `amount`
 required, integer greater than 0 (booleans and non-integers are rejected);
 `date` required, `YYYY-MM-DD`; `paidBy` required, an active group member;
-`participantIds` required, at least one active group member.
+`participantIds` required, with at least one active group member other than the payer.
 
 **Field rules (edit):** the same rules apply to any field sent. Omitted fields
 keep their current value. Obligations are recalculated after every edit.
@@ -770,13 +774,7 @@ Delete an expense and its obligations.
 | 404 | `not_found` | Group or expense does not exist |
 | 409 | `conflict` | An expense has a repayment report or is locked |
 
-### Expense gaps
-
-- **Payer as sole participant:** the create and edit routes accept
-  `participantIds` that contain only the payer. AGENTS.md and BR-05 require at
-  least one other participant. This is not enforced yet.
-- **Remainder order:** PA2 FR-21 and AGENTS.md require the remainder to go in
-  fixed member-ID order. The code assigns it in `participantIds` request order.
+Partial expense updates validate the resulting payer and participant list together.
 ## Debt and repayment API
 
 All routes require a bearer token and active membership in the path group.
@@ -854,12 +852,8 @@ The following areas are documented in PA2/PA3 but are not implemented yet.
 
 ## Known gaps
 
-- Frontend debt screens still use local data; repayment actions and totals are
-  not wired to this API. No VietQR payment-info endpoint or rejection reason is
-  available. The expense service calls `/api/groups/:groupId/expenses`.
+- API-backed groups use server debts and repayment actions; local demo groups
+  remain separate. No VietQR payment-info endpoint or rejection reason is available.
 - MongoDB validators exist for planned collections. The backend persists users,
   groups, memberships, invitations, expenses, repayment obligations, and reports.
-- Expense gaps are listed in the Expense API section.
 - No invitation regeneration or revocation route is defined.
-- No member-capacity check is enforced; PA3 removed the unsupported
-  `maxMember` constraint even though the field is still stored.

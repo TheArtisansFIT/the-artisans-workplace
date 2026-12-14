@@ -9,14 +9,10 @@ from typing import Any
 from flask import Blueprint, current_app, g, jsonify, request
 
 from .auth import login_required
+from .access_control import get_group_store, require_group, require_member, require_role
 from .errors import ApiError, validation_error
-from .store import GroupStore
 
 groups_bp = Blueprint("groups", __name__, url_prefix="/api/groups")
-
-
-def get_group_store() -> GroupStore:
-    return current_app.extensions["group_store"]
 
 
 def _json_object() -> dict[str, Any]:
@@ -46,37 +42,6 @@ def _invitation_expires_at(invitation: dict[str, Any]) -> datetime:
 
 def _is_expired(invitation: dict[str, Any]) -> bool:
     return datetime.now(timezone.utc) >= _invitation_expires_at(invitation)
-
-
-def _require_group(group_id: str) -> dict[str, Any]:
-    group = get_group_store().find_group(group_id)
-    if group is None:
-        raise ApiError(404, "Group not found.", "not_found")
-    return group
-
-
-def _require_active_membership(
-    group_id: str, user_id: str
-) -> dict[str, Any]:
-    membership = get_group_store().find_membership(group_id, user_id)
-    if membership is None or membership["status"] != "Active":
-        raise ApiError(
-            403,
-            "You are not an active member of this group.",
-            "forbidden",
-        )
-    return membership
-
-
-def _require_organizer(group_id: str, user_id: str) -> dict[str, Any]:
-    membership = _require_active_membership(group_id, user_id)
-    if membership["role"] != "Organizer":
-        raise ApiError(
-            403,
-            "Only the group organizer can do this.",
-            "forbidden",
-        )
-    return membership
 
 
 def _group_summary(group: dict[str, Any], member_count: int) -> dict[str, Any]:
@@ -171,8 +136,8 @@ def create_group():
 @groups_bp.get("/<group_id>/invitation")
 @login_required
 def get_group_invitation(group_id: str):
-    group = _require_group(group_id)
-    _require_organizer(group["id"], g.current_user["id"])
+    group = require_group(group_id)
+    require_role(group["id"], g.current_user["id"], "Organizer", message="Only the group organizer can do this.")
 
     invitation = get_group_store().find_invitation_for_group(group["id"])
     if invitation is None:
@@ -196,8 +161,8 @@ def get_group_invitation(group_id: str):
 @groups_bp.get("/<group_id>/members")
 @login_required
 def get_group_members(group_id: str):
-    group = _require_group(group_id)
-    _require_active_membership(group["id"], g.current_user["id"])
+    group = require_group(group_id)
+    require_member(group["id"], g.current_user["id"])
 
     user_store = current_app.extensions["user_store"]
     members = []

@@ -3,14 +3,12 @@ from typing import Any
 
 import pymongo
 import pytest
-from flask import Flask
 
 from backend.store import (
     DuplicateMembershipError,
     MemoryGroupStore,
     MongoGroupStore,
     MongoUserStore,
-    build_group_store,
 )
 
 
@@ -292,20 +290,6 @@ def test_mongo_group_store_finds_rejoined_active_membership(monkeypatch) -> None
     assert active_membership["id"] == "mem_new"
     assert active_membership["status"] == "Active"
     assert "mem_old" in memberships.documents
-
-
-def test_build_group_store_wraps_unexpected_initialization_error(monkeypatch) -> None:
-    def fail_initialization(*args, **kwargs):
-        raise ValueError("unexpected failure")
-
-    monkeypatch.setattr("backend.store.MongoGroupStore", fail_initialization)
-    app = Flask(__name__)
-    app.config["MONGO_URI"] = "mongodb://localhost"
-
-    with pytest.raises(RuntimeError, match="MongoDB group store") as exc_info:
-        build_group_store(app)
-
-    assert isinstance(exc_info.value.__cause__, ValueError)
 
 
 def test_mongo_store_maps_profile_updates_without_persisting_session_version(

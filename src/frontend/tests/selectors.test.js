@@ -54,11 +54,20 @@ describe('userShare', () => {
     expect(userShare(expense, 'u3')).toBe(0)
   })
 
-  test('computes exact share with remainder assigned to earliest participants', () => {
-    const expense = { amount: 100000, participantIds: ['u1', 'u2', 'u3'] }
+  test('computes exact shares in fixed member-ID order', () => {
+    const expense = { amount: 100000, participantIds: ['u3', 'u2', 'u1'] }
     expect(userShare(expense, 'u1')).toBe(33334)
     expect(userShare(expense, 'u2')).toBe(33333)
     expect(userShare(expense, 'u3')).toBe(33333)
+  })
+
+  test('uses persisted obligation amounts for previously recorded splits', () => {
+    const expense = {
+      amount: 3, paidBy: 'u2', participantIds: ['u2', 'u1'],
+      obligations: [{ debtorId: 'u1', amount: 1 }],
+    }
+    expect(userShare(expense, 'u1')).toBe(1)
+    expect(userShare(expense, 'u2')).toBe(2)
   })
 })
 

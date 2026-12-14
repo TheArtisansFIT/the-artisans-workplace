@@ -34,9 +34,6 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "displayName": user["displayName"],
         "email": user["email"],
         "memberSince": user["memberSince"],
-        "bankName": user.get("bankName"),
-        "accountNumber": user.get("accountNumber"),
-        "accountHolder": user.get("accountHolder"),
     }
 
 
