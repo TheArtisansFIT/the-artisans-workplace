@@ -1,0 +1,5 @@
+[run]
+source = src/backend
+omit =
+    src/backend/tests/*
+    src/backend/venv/*
