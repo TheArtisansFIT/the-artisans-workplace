@@ -1,3 +1,4 @@
+
 """Profile and bank-details endpoints (UC-04 / FR-05, FR-06)."""
 
 from __future__ import annotations
@@ -34,11 +35,13 @@ def get_me():
 @login_required
 def save_bank_details():
     data = _json_object()
+
     bank_name = _text(data, "bankName")
     account_number = _text(data, "accountNumber")
     account_holder = _text(data, "accountHolder")
 
     fields: dict[str, str] = {}
+
     if not bank_name:
         fields["bankName"] = "Enter the bank name."
     elif len(bank_name) > 100:
@@ -58,13 +61,13 @@ def save_bank_details():
         raise validation_error(fields)
 
     changes = {
-        "bankDetails": {
-            "bankName": bank_name,
-            "accountNumber": account_number,
-            "accountHolder": account_holder,
-        }
+        "bankName": bank_name,
+        "accountNumber": account_number,
+        "accountHolder": account_holder,
     }
+
     user = get_store().update_user(g.current_user["id"], changes)
+
     if user is None:
         raise ApiError(404, "Account not found.", "not_found")
 
@@ -74,7 +77,14 @@ def save_bank_details():
 @users_bp.delete("/me/bank-details")
 @login_required
 def remove_bank_details():
-    user = get_store().update_user(g.current_user["id"], {"bankDetails": None})
+    changes = {
+        "bankName": None,
+        "accountNumber": None,
+        "accountHolder": None,
+    }
+
+    user = get_store().update_user(g.current_user["id"], changes)
+
     if user is None:
         raise ApiError(404, "Account not found.", "not_found")
 

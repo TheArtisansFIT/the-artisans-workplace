@@ -209,8 +209,11 @@ repayment_obligations_validator = {
 
 repayment_reports_validator = {
     "bsonType": "object",
-    "required": ["expense_id", "debtor_id", "created_at", "status"],
+    "required": ["_id", "expense_id", "debtor_id", "created_at", "status"],
     "properties": {
+        "_id": {
+            "bsonType": "string"
+        },
         "expense_id": {
             "bsonType": "string"
         },

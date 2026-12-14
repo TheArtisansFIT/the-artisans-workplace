@@ -89,6 +89,9 @@ def test_organizer_can_list_members_with_profile_fields(
     assert member["role"] == "Organizer"
     assert member["status"] == "Active"
     assert "bankDetails" not in response.get_data(as_text=True)
+    assert "bankName" not in response.get_data(as_text=True)
+    assert "accountNumber" not in response.get_data(as_text=True)
+    assert "accountHolder" not in response.get_data(as_text=True)
     assert "passwordHash" not in response.get_data(as_text=True)
     assert "0123456789" not in response.get_data(as_text=True)
 

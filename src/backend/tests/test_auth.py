@@ -23,7 +23,11 @@ def test_register_creates_account_and_returns_session(client: FlaskClient) -> No
     assert body["token"]
     assert body["user"]["displayName"] == "Minh"
     assert body["user"]["email"] == "minh@example.com"
-    assert body["user"]["bankDetails"] is None
+    assert body["user"]["bankName"] is None
+    assert body["user"]["accountNumber"] is None
+    assert body["user"]["accountHolder"] is None
+    assert "bankDetails" not in body["user"]
+    assert "bank_details" not in body["user"]
     assert "passwordHash" not in body["user"]
     assert "sessionVersion" not in body["user"]
 
@@ -178,7 +182,11 @@ def test_demo_account_is_seeded_for_the_frontend() -> None:
     )
 
     assert response.status_code == 200
-    assert response.get_json()["user"]["bankDetails"]["bankName"] == "Vietcombank"
+    user = response.get_json()["user"]
+    assert user["bankName"] == "Vietcombank"
+    assert user["accountNumber"] == "0123456789"
+    assert user["accountHolder"] == "LE QUANG MINH"
+    assert "bankDetails" not in user
 
 
 def test_api_404_is_json(client: FlaskClient) -> None:
