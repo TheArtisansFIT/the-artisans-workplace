@@ -81,11 +81,11 @@ Missing, invalid, or expired tokens return `401 unauthorized`.
 | GET /api/invitations/:joinCode | implemented | FR-13, FR-14 | UC-07 | BR-03 | NFR-02, NFR-12 |
 | POST /api/invitations/:joinCode/join | implemented | FR-13, FR-14, FR-17, FR-47 | UC-07 | BR-03 | NFR-02, NFR-07 |
 | GET /api/groups/:groupId/members | implemented | FR-15, FR-16 | UC-08 | BR-04 | NFR-01, NFR-02, NFR-12 |
-| POST /api/groups/:groupId/expenses | partial | FR-18 – FR-24 | UC-09 | BR-05 – BR-07 | NFR-05 |
+| POST /api/groups/:groupId/expenses | implemented | FR-18 – FR-24 | UC-09 | BR-05 – BR-07 | NFR-05 |
 | GET /api/groups/:groupId/expenses | implemented | FR-25 | UC-10 | BR-04 | NFR-02 |
 | GET /api/groups/:groupId/expenses/:expenseId | implemented | FR-25 | UC-10 | BR-04 | NFR-02 |
-| PUT /api/groups/:groupId/expenses/:expenseId | partial | FR-26, FR-27 | UC-11 | BR-08 | NFR-05 |
-| DELETE /api/groups/:groupId/expenses/:expenseId | partial | FR-26, FR-27, FR-28 | UC-11 | BR-08 | NFR-05 |
+| PUT /api/groups/:groupId/expenses/:expenseId | implemented | FR-26, FR-27 | UC-11 | BR-08 | NFR-05 |
+| DELETE /api/groups/:groupId/expenses/:expenseId | implemented | FR-26, FR-27, FR-28 | UC-11 | BR-08 | NFR-05 |
 | GET /api/groups/:groupId/debts | implemented | FR-29, FR-30, FR-39 | UC-12 | BR-04, BR-09, BR-11–BR-14 | NFR-01, NFR-02, NFR-12 |
 | POST /api/groups/:groupId/debts/:obligationId/repayment-reports | implemented | FR-31, FR-32, FR-36, FR-38 | UC-13 | BR-02, BR-04, BR-08, BR-10, BR-11, BR-13 | NFR-02, NFR-06, NFR-07 |
 | POST /api/groups/:groupId/repayment-reports/:reportId/confirm | implemented | FR-33, FR-35, FR-37, FR-39 | UC-14 | BR-04, BR-12–BR-14 | NFR-02, NFR-06, NFR-07 |
@@ -123,6 +123,9 @@ configured.
 **Traceability:** FR-01, FR-02, UC-01, BR-01, NFR-03, NFR-04
 
 Create an account and return a session token.
+
+`displayName` must be 2–100 characters after trimming. Normalized `email` is
+limited to 254 characters. `password` must be 6–128 characters and is not trimmed.
 
 **Auth:** not required
 
@@ -583,28 +586,32 @@ Protected routes expect `Authorization: Bearer <token>`.
 
 Money is whole VND. Shares are computed by equal split: each participant gets
 `floor(amount / n)`, and the remainder is handed out one đồng at a time in
-fixed member-ID order (FR-21). Each non-payer participant gets one
-repayment obligation for their share, including a `0` share; the payer gets
-none.
+fixed member-ID order (FR-21). A share is stored for each selected participant,
+including the payer if selected and any share of `0`. Each non-payer participant
+gets one repayment obligation for that amount. `shares` is server-owned and
+returned in participant-ID order.
 
 **Obligation status values in responses:** `unpaid`, `pending`, and `paid`
 (MongoDB: `Outstanding`, `Pending Confirmation`, and `Confirmed`). The first
 repayment report locks the expense against edits and deletion, even if rejected.
 
-**Field rules (create):** `description` required, 1–120 characters; `amount`
-required, integer greater than 0 (booleans and non-integers are rejected);
+**Field rules (create):** `description` required, 1–255 Unicode code points
+after trimming; `amount` required, JSON integer from 1 to 1,000,000,000 VND
+(booleans, strings and floating-point numbers are rejected);
 `date` required, `YYYY-MM-DD`; `paidBy` required, an active group member;
 `participantIds` required, with at least one active group member other than the payer.
 
 **Field rules (edit):** the same rules apply to any field sent. Omitted fields
-keep their current value. Obligations are recalculated after every edit.
+keep their current value. Shares and obligations are recalculated and replaced
+together after every edit.
 
 ### POST /api/groups/:groupId/expenses
 
-**Status:** partial (see gaps)  
+**Status:** implemented
+
 **Traceability:** FR-18, FR-19, FR-20, FR-21, FR-22, FR-23, FR-24, UC-09, BR-05, BR-06, BR-07, NFR-05
 
-Record a shared expense and its repayment obligations.
+Record a shared expense, its shares, and its repayment obligations atomically.
 
 **Auth:** required (active group member)
 
@@ -615,8 +622,8 @@ Record a shared expense and its repayment obligations.
   "description": "Dinner at Bánh Xèo 46A",
   "amount": 150000,
   "date": "2026-10-25",
-  "paidBy": "usr_...",
-  "participantIds": ["usr_...", "usr_..."]
+  "paidBy": "usr_a",
+  "participantIds": ["usr_a", "usr_b"]
 }
 ```
 
@@ -630,17 +637,21 @@ Record a shared expense and its repayment obligations.
     "description": "Dinner at Bánh Xèo 46A",
     "amount": 150000,
     "date": "2026-10-25",
-    "paidBy": "usr_...",
-    "participantIds": ["usr_...", "usr_..."],
+    "paidBy": "usr_a",
+    "participantIds": ["usr_a", "usr_b"],
     "createdBy": "usr_...",
     "createdAt": "2026-10-25T19:42:00+00:00",
     "locked": false,
+    "shares": [
+      {"participantId": "usr_a", "amount": 75000},
+      {"participantId": "usr_b", "amount": 75000}
+    ],
     "obligations": [
       {
         "id": "obg_...",
         "expenseId": "exp_...",
-        "debtorId": "usr_...",
-        "creditorId": "usr_...",
+        "debtorId": "usr_b",
+        "creditorId": "usr_a",
         "amount": 75000,
         "status": "unpaid",
         "createdAt": "2026-10-25T19:42:00+00:00"
@@ -667,8 +678,8 @@ Record a shared expense and its repayment obligations.
 **Status:** implemented  
 **Traceability:** FR-25, UC-10, BR-04, NFR-02
 
-List the expenses of a group, newest first. Each item omits `obligations`; use
-the detail route for them.
+List the expenses of a group, newest first. Each item includes stored `shares`
+and omits `obligations`; use the detail route for them.
 
 **Auth:** required (active group member)
 
@@ -683,11 +694,15 @@ the detail route for them.
       "description": "Dinner at Bánh Xèo 46A",
       "amount": 150000,
       "date": "2026-10-25",
-      "paidBy": "usr_...",
-      "participantIds": ["usr_...", "usr_..."],
+      "paidBy": "usr_a",
+      "participantIds": ["usr_a", "usr_b"],
       "createdBy": "usr_...",
       "createdAt": "2026-10-25T19:42:00+00:00",
-      "locked": false
+      "locked": false,
+      "shares": [
+        {"participantId": "usr_a", "amount": 75000},
+        {"participantId": "usr_b", "amount": 75000}
+      ]
     }
   ]
 }
@@ -706,7 +721,7 @@ the detail route for them.
 **Status:** implemented  
 **Traceability:** FR-25, UC-10, BR-04, NFR-02
 
-View one expense with its obligations. An expense that belongs to another
+View one expense with its stored shares and obligations. An expense that belongs to another
 group is reported as `not_found`.
 
 **Auth:** required (active group member)
@@ -723,7 +738,8 @@ group is reported as `not_found`.
 
 ### PUT /api/groups/:groupId/expenses/:expenseId
 
-**Status:** partial (see gaps)  
+**Status:** implemented
+
 **Traceability:** FR-26, FR-27, UC-11, BR-08, NFR-05
 
 Edit an expense. Send only the fields to change. Shares and obligations are
@@ -741,7 +757,7 @@ recalculated.
 ```
 
 **Success — 200:** `{"expense": {...}}` with the updated expense and its
-recalculated `obligations`.
+recalculated `shares` and `obligations`.
 
 **Errors**
 
@@ -756,10 +772,11 @@ recalculated `obligations`.
 
 ### DELETE /api/groups/:groupId/expenses/:expenseId
 
-**Status:** partial (see gaps)  
+**Status:** implemented
+
 **Traceability:** FR-26, FR-27, FR-28, UC-11, BR-08, NFR-05
 
-Delete an expense and its obligations.
+Delete an expense, its shares, and its obligations atomically.
 
 **Auth:** required (active group member and the creator of the expense)
 
@@ -854,6 +871,7 @@ The following areas are documented in PA2/PA3 but are not implemented yet.
 
 - API-backed groups use server debts and repayment actions; local demo groups
   remain separate. No VietQR payment-info endpoint or rejection reason is available.
-- MongoDB validators exist for planned collections. The backend persists users,
-  groups, memberships, invitations, expenses, repayment obligations, and reports.
+- MongoDB persists users, groups, memberships, invitations, expenses, expense
+  shares, repayment obligations, and reports. Existing databases need the
+  [expense-share backfill](../../src/backend/README.md#backfill-expense-shares-on-existing-databases).
 - No invitation regeneration or revocation route is defined.

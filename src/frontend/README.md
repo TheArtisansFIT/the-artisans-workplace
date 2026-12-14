@@ -116,3 +116,7 @@ integration.
 - Modals are route-backed, so browser back/forward and deep links work.
 - Expense editing locks once a repayment request exists, matching the intended
   settlement rules.
+- The expense form accepts 1–255 trimmed description characters and whole
+  amounts from 1 to 1,000,000,000 VND. API-backed expense details and personal
+  share totals use the stored allocations; local demo expenses are calculated
+  from seed or local data.

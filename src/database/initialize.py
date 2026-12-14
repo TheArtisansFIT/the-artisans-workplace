@@ -18,8 +18,7 @@ def create_collection(db, name, validator):
         except OperationFailure as exc:
             raise RuntimeError(
                 f"Could not update the validator for collection '{name}'. "
-                "Existing documents may violate the new schema. Drop and "
-                "recreate the development database, then rerun this script."
+                "Review the existing data and database configuration before retrying."
             ) from exc
 
 def ensure_index(collection, keys, *, name, **options):
@@ -80,6 +79,14 @@ if __name__ == "__main__":
     for name, value in vars(collection).items():
         if name.endswith("_validator"):
             cname = name.removesuffix("_validator")
+            if cname in {"users", "groups", "expenses", "repayment_obligations", "expense_shares"}:
+                invalid = db[cname].count_documents({"$nor": [{"$jsonSchema": value}]})
+                if invalid:
+                    raise RuntimeError(f"{cname}: {invalid} existing documents violate the target schema. Review before initialization.")
+
+    for name, value in vars(collection).items():
+        if name.endswith("_validator"):
+            cname = name.removesuffix("_validator")
             create_collection(db, cname, value)
 
     db.users.create_index("email", unique=True)
@@ -100,6 +107,7 @@ if __name__ == "__main__":
 
     db.expenses.create_index([("group_id", 1), ("created_at", 1)])
     db.expenses.create_index("creator_id")
+    db.expense_shares.create_index([("expense_id", 1), ("participant_id", 1)], unique=True)
 
     db.repayment_obligations.create_index([("expense_id", 1), ("debtor_id", 1)], unique=True)
     db.repayment_obligations.create_index([("debtor_id", 1), ("status", 1)])

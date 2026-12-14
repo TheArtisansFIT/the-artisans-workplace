@@ -66,6 +66,17 @@ def test_register_rejects_short_password(client: FlaskClient) -> None:
     assert "password" in response.get_json()["error"]["fields"]
 
 
+def test_registration_accepts_aligned_text_bounds_and_rejects_overflow(client):
+    name = "ế" * 99 + "\U0001f600"
+    email = "x" * 242 + "@example.com"
+    payload = {"displayName": f" {name} ", "email": email, "password": "p" * 128}
+    result = client.post("/api/auth/register", json=payload)
+    assert result.status_code == 201 and result.json["user"]["displayName"] == name
+    invalid = client.post("/api/auth/register", json={key: value + "x" for key, value in payload.items()})
+    assert invalid.status_code == 400
+    assert set(invalid.json["error"]["fields"]) == {"displayName", "email", "password"}
+
+
 def test_passwords_are_hashed(app: Flask, client: FlaskClient) -> None:
     client.post(
         "/api/auth/register",
