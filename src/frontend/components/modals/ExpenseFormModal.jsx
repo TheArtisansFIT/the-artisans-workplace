@@ -20,7 +20,7 @@ export default function ExpenseFormModal() {
   const isEditing = Boolean(expenseId)
 
   const currentMember = { id: currentUserId, name: profile.displayName }
-  const members = getMembers(group?.memberIds, currentMember)
+  const members = group?.members ?? getMembers(group?.memberIds, currentMember)
   const defaultParticipants = existing?.participantIds ?? group?.memberIds ?? []
   const [values, setValues] = useState({
     description: existing?.description ?? '',
@@ -85,6 +85,8 @@ export default function ExpenseFormModal() {
     if (!values.paidBy) nextErrors.paidBy = 'Choose who paid.'
     if (values.participantIds.length === 0) {
       nextErrors.participants = 'Select at least one participant.'
+    } else if (values.participantIds.every((id) => id === values.paidBy)) {
+      nextErrors.participants = 'Select at least one participant other than the payer.'
     }
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) return
@@ -317,11 +319,11 @@ export default function ExpenseFormModal() {
                 <p className="split-preview__intro">
                   {formatVND(Number(values.amount))} ÷ {values.participantIds.length} ={' '}
                   {formatVND(Math.floor(Number(values.amount) / values.participantIds.length))} each
-                  {remainder > 0 && ', with leftover đồng assigned in member order'}.
+                   {remainder > 0 && ', with leftover đồng assigned in member-ID order'}.
                 </p>
                 {values.participantIds.map((memberId) => {
-                  const member = getMember(memberId, currentMember)
-                  const extra = remainder > 0 && values.participantIds.indexOf(memberId) < remainder
+                   const member = members.find(({ id }) => id === memberId) ?? getMember(memberId, currentMember)
+                   const extra = shares[memberId] > Math.floor(Number(values.amount) / values.participantIds.length)
                   return (
                     <div className="split-preview__line" key={memberId}>
                       <span>

@@ -39,6 +39,12 @@ storage. User records are mapped to the collection's validated snake_case
 fields (`display_name`, `hashed_password`, and `created_at`) and mapped back to
 the API's camelCase fields.
 
+To run a temporary demo without MongoDB, set `USER_STORE=memory` in the
+environment and run `python -m flask --app backend.app:create_app run` from
+`src`. This mode takes precedence over a configured MongoDB URI and loses data
+on restart. Otherwise, all three stores use the same client and database;
+`MONGODB_URI` takes precedence over `MONGO_URI`.
+
 From the `src` directory, start the development server.
 
 ```sh
@@ -53,7 +59,8 @@ curl -i http://127.0.0.1:5000/health
 ```
 
 The endpoint returns HTTP `200 OK` and reports which store is active. With
-MongoDB configured, it returns `{"status":"ok","storage":"mongodb"}`.
+MongoDB active, it returns `{"status":"ok","storage":"mongodb"}`. In memory
+mode, `storage` is `memory`. This endpoint does not ping MongoDB on each request.
 
 ```json
 {"status": "ok", "storage": "mongodb"}
@@ -75,7 +82,7 @@ without starting MongoDB or the API server.
 
 The backend implements UC-01 registration, UC-02 sign-in, UC-03 sign-out, and
 UC-04 bank details.
-Accounts are stored in MongoDB when `MONGO_URI` is configured. Registration
+Accounts are stored in MongoDB when MongoDB storage is active. Registration
 normalizes email addresses, rejects duplicates, hashes passwords, and
 authenticates the user immediately. Sign-in verifies the saved password hash.
 Sign-out invalidates the server-side session; if the request fails, the
@@ -88,8 +95,8 @@ seeded on startup unless `SEED_DEMO_USER=false`.
 | `POST` | `/api/auth/register` | Create an account and return a session token |
 | `POST` | `/api/auth/login` | Sign in with email and password |
 | `POST` | `/api/auth/logout` | End the current session |
-| `GET` | `/api/auth/me` | Return the signed-in profile |
-| `GET` | `/api/users/me` | Return the signed-in profile |
+| `GET` | `/api/auth/me` | Return the signed-in identity for session restoration |
+| `GET` | `/api/users/me` | Return the caller's profile, including saved bank details |
 | `PUT` / `PATCH` | `/api/users/me/bank-details` | Save or edit bank details |
 | `DELETE` | `/api/users/me/bank-details` | Remove saved bank details |
 
@@ -115,13 +122,14 @@ Successful registration and sign-in responses:
     "id": "usr_…",
     "displayName": "Minh",
     "email": "minh@example.com",
-    "memberSince": "2026-11-21",
-    "bankName": null,
-    "accountNumber": null,
-    "accountHolder": null
+    "memberSince": "2026-11-21"
   }
 }
 ```
+
+Bank details are omitted from all authentication responses. The caller's profile
+and bank-detail mutation responses return `bankName`, `accountNumber`, and
+`accountHolder` as flat fields (`null` when unset).
 
 Bank details request:
 
@@ -258,7 +266,8 @@ edit or delete an expense while it remains unlocked. Expenses are stored in the
 `expenses` collection and each non-payer participant's share is stored as a
 repayment obligation in the `repayment_obligations` collection. Amounts are
 whole VND and are split equally, with leftover đồng assigned one by one in
-participant order. A participant with a zero share still gets an obligation.
+fixed member-ID order. A participant with a zero share still gets an obligation.
+Creation and partial edits require at least one participant other than the payer.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -390,7 +399,7 @@ that violate the new schema, drop and recreate it before rerunning the script.
 | `MONGO_URI` / `MONGODB_URI` | unset | MongoDB connection string; required unless explicitly using the memory store |
 | `MONGO_DB_NAME` | `splitnest` | Database name for MongoDB |
 | `GROUP_INVITATION_DURATION_DAYS` | `7` | Validity period of a newly created group invitation |
-| `GROUP_MAX_MEMBER` | `50` | Member capacity stored when a group is created |
+| `GROUP_MAX_MEMBER` | `50` | Active member capacity stored at creation and enforced on invitation joins (`409 conflict` when full) |
 | `PUBLIC_APP_URL` | `http://localhost:5173` | Base URL used to build invitation join links |
 | `USER_STORE` | unset | Set to `memory` only for temporary, non-persistent local data |
 | `SEED_DEMO_USER` | `true` | Create the sample account when it is missing |

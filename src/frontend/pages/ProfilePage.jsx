@@ -8,6 +8,7 @@ import Notice from '../components/ui/Notice.jsx'
 import PageHeader from '../components/ui/PageHeader.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useData } from '../context/DataContext.jsx'
+import { authService } from '../services/authService.js'
 import { formatDate } from '../utils/format.js'
 
 const EMPTY_BANK = { bankName: '', accountNumber: '', accountHolder: '' }
@@ -25,27 +26,42 @@ function getProfileBank(profile) {
 
 export default function ProfilePage() {
   const { user } = useAuth()
-  const { profile, groups, currentUserId, saveBankDetails, removeBankDetails } = useData()
+  const { profile, groups, currentUserId } = useData()
   const myGroups = groups.filter((group) => group.memberIds.includes(currentUserId))
   const [editing, setEditing] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  const [values, setValues] = useState(() => getProfileBank(profile))
+  const [values, setValues] = useState(EMPTY_BANK)
   const [errors, setErrors] = useState({})
   const [justSaved, setJustSaved] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const [profileRead, setProfileRead] = useState(null)
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  const profileId = user?.id
+  const currentProfile = profileRead?.id === profileId && profileRead?.attempt === loadAttempt ? profileRead : null
+  const bank = currentProfile?.bank ?? EMPTY_BANK
+
+  useEffect(() => {
+    if (!profileId) return undefined
+    let active = true
+    authService.profile().then(
+      ({ user: owner }) => { if (active) setProfileRead({ id: profileId, attempt: loadAttempt, bank: getProfileBank(owner) }) },
+      (error) => { if (active) setProfileRead({ id: profileId, attempt: loadAttempt, error: error.message }) },
+    )
+    return () => { active = false }
+  }, [profileId, loadAttempt])
 
   const hasSavedDetails = Boolean(
-    profile.bankName || profile.accountNumber || profile.accountHolder,
+    bank.bankName || bank.accountNumber || bank.accountHolder,
   )
   const isComplete = Object.values(values).every((value) => value.trim())
 
   useEffect(() => {
-    if (!editing) setValues(getProfileBank(profile))
-  }, [editing, profile.bankName, profile.accountNumber, profile.accountHolder])
+    if (!editing) setValues(bank)
+  }, [editing, bank])
 
   const startEditing = () => {
-    setValues(getProfileBank(profile))
+    setValues(bank)
     setEditing(true)
     setConfirmRemove(false)
     setJustSaved(false)
@@ -72,11 +88,12 @@ export default function ProfilePage() {
 
     setSaving(true)
     try {
-      await saveBankDetails({
+      const { user: owner } = await authService.saveBankDetails({
         bankName: values.bankName.trim(),
         accountNumber: values.accountNumber.trim(),
         accountHolder: values.accountHolder.trim().toUpperCase(),
       })
+      setProfileRead({ id: profileId, attempt: loadAttempt, bank: getProfileBank(owner) })
       setEditing(false)
       setJustSaved(true)
     } catch (error) {
@@ -94,7 +111,8 @@ export default function ProfilePage() {
     setFormError('')
     setSaving(true)
     try {
-      await removeBankDetails()
+      const { user: owner } = await authService.removeBankDetails()
+      setProfileRead({ id: profileId, attempt: loadAttempt, bank: getProfileBank(owner) })
       setValues(EMPTY_BANK)
       setConfirmRemove(false)
       setEditing(false)
@@ -151,7 +169,7 @@ export default function ProfilePage() {
               </p>
             </div>
             <Badge tone={hasSavedDetails ? 'settled' : 'neutral'}>
-              {hasSavedDetails ? 'Saved' : 'Not saved'}
+              {!currentProfile ? 'Loading' : currentProfile.error ? 'Unavailable' : hasSavedDetails ? 'Saved' : 'Not saved'}
             </Badge>
           </div>
 
@@ -171,20 +189,27 @@ export default function ProfilePage() {
             </Notice>
           )}
 
-          {hasSavedDetails && !editing ? (
+          {!currentProfile ? (
+            <Notice tone="info">Loading your saved bank details…</Notice>
+          ) : currentProfile.error ? (
+            <>
+              <Notice tone="error">{currentProfile.error}</Notice>
+              <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>Try again</Button>
+            </>
+          ) : hasSavedDetails && !editing ? (
             <>
               <dl className="saved-bank">
                 <div className="saved-bank__row">
                   <span>Bank name</span>
-                  <strong>{profile.bankName}</strong>
+                  <strong>{bank.bankName}</strong>
                 </div>
                 <div className="saved-bank__row">
                   <span>Account number</span>
-                  <strong>{profile.accountNumber}</strong>
+                  <strong>{bank.accountNumber}</strong>
                 </div>
                 <div className="saved-bank__row">
                   <span>Account holder name</span>
-                  <strong>{profile.accountHolder}</strong>
+                  <strong>{bank.accountHolder}</strong>
                 </div>
               </dl>
 

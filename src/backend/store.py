@@ -10,7 +10,9 @@ from pymongo.errors import DuplicateKeyError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
-from flask import Flask
+from .expense_rules import require_non_payer
+from .access_control import RepaymentNotFound, require_repayment_actor
+from .split_calculator import calculate_shares
 
 
 class DuplicateEmailError(Exception):
@@ -21,20 +23,16 @@ class DuplicateMembershipError(Exception):
     """Raised when a user already has an active membership in a group."""
 
 
+class GroupCapacityError(Exception):
+    """The group has no available membership slots."""
+
+
 class RepaymentStateConflict(Exception):
     """The requested repayment transition is no longer available."""
 
 
 class ExpenseLockedError(Exception):
     """An expense with a repayment report cannot be changed."""
-
-
-class RepaymentNotFound(Exception):
-    """The requested obligation or report does not exist in the group."""
-
-
-class RepaymentForbidden(Exception):
-    """The actor is not the debtor or creditor required for the operation."""
 
 
 class UserStore(Protocol):
@@ -88,7 +86,7 @@ class MemoryUserStore:
 class MongoUserStore:
     """MongoDB-backed user store for the deployed application."""
 
-    def __init__(self, uri: str, database_name: str = "splitnest") -> None:
+    def __init__(self, uri: str | None = None, database_name: str = "splitnest", *, db=None) -> None:
         try:
             from pymongo import MongoClient
             from pymongo.errors import DuplicateKeyError
@@ -100,16 +98,17 @@ class MongoUserStore:
 
         self._duplicate_key_error = DuplicateKeyError
         try:
-            self._client = MongoClient(
-                uri,
-                serverSelectionTimeoutMS=5000,
-                connectTimeoutMS=5000,
-            )
-            self._client.admin.command("ping")
-            self._users = self._client[database_name]["users"]
+            if db is None:
+                self._client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
+                self._client.admin.command("ping")
+                database = self._client[database_name]
+            else:
+                self._client = db.client
+                database = db
+            self._users = database["users"]
             self._users.create_index("email", unique=True)
         except Exception as exc:
-            if hasattr(self, "_client"):
+            if db is None and hasattr(self, "_client"):
                 self._client.close()
             raise RuntimeError(
                 "Could not connect to MongoDB or prepare the users collection. "
@@ -216,18 +215,6 @@ class MongoUserStore:
 
 
 
-def build_user_store(app: Flask) -> UserStore:
-    uri = (app.config.get("MONGO_URI") or "").strip()
-    if uri:
-        return MongoUserStore(uri, app.config.get("MONGO_DB_NAME", "splitnest"))
-    if app.testing or app.config.get("USER_STORE") == "memory":
-        return MemoryUserStore()
-    raise RuntimeError(
-        "MongoDB is not configured. Set MONGO_URI (or MONGO_URI) to persist "
-        "accounts, or explicitly set USER_STORE=memory for temporary local data."
-    )
-
-
 class GroupStore(Protocol):
     def create_group(
         self,
@@ -248,7 +235,9 @@ class GroupStore(Protocol):
 
     def list_active_memberships(self, group_id: str) -> list[dict[str, Any]]: ...
 
-    def create_membership(self, membership: dict[str, Any]) -> None: ...
+    def create_membership(
+        self, membership: dict[str, Any], *, enforce_capacity: bool = False
+    ) -> None: ...
 
 
 class MemoryGroupStore:
@@ -311,7 +300,9 @@ class MemoryGroupStore:
             ]
         return _sort_memberships(memberships)
 
-    def create_membership(self, membership: dict[str, Any]) -> None:
+    def create_membership(
+        self, membership: dict[str, Any], *, enforce_capacity: bool = False
+    ) -> None:
         with self._lock:
             if membership["status"] == "Active" and any(
                 existing["groupId"] == membership["groupId"]
@@ -320,6 +311,10 @@ class MemoryGroupStore:
                 for existing in self._memberships.values()
             ):
                 raise DuplicateMembershipError
+            if enforce_capacity:
+                group_id = membership["groupId"]
+                if len(self.list_active_memberships(group_id)) >= self._groups[group_id]["maxMember"]:
+                    raise GroupCapacityError
             self._memberships[membership["id"]] = dict(membership)
 
 
@@ -354,7 +349,7 @@ def _iso_timestamp(value: Any) -> str:
 class MongoGroupStore:
     """MongoDB-backed group store for the deployed application."""
 
-    def __init__(self, uri: str, database_name: str = "splitnest") -> None:
+    def __init__(self, uri: str | None = None, database_name: str = "splitnest", *, db=None) -> None:
         try:
             from pymongo import MongoClient
             from pymongo.errors import DuplicateKeyError, OperationFailure
@@ -366,13 +361,13 @@ class MongoGroupStore:
 
         self._duplicate_key_error = DuplicateKeyError
         try:
-            self._client = MongoClient(
-                uri,
-                serverSelectionTimeoutMS=5000,
-                connectTimeoutMS=5000,
-            )
-            self._client.admin.command("ping")
-            database = self._client[database_name]
+            if db is None:
+                self._client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
+                self._client.admin.command("ping")
+                database = self._client[database_name]
+            else:
+                self._client = db.client
+                database = db
             self._groups = database["groups"]
             self._memberships = database["group_memberships"]
             self._invitations = database["group_invitations"]
@@ -390,7 +385,7 @@ class MongoGroupStore:
             self._invitations.create_index("join_code", unique=True)
             self._invitations.create_index("group_id", unique=True)
         except Exception as exc:
-            if hasattr(self, "_client"):
+            if db is None and hasattr(self, "_client"):
                 self._client.close()
             raise RuntimeError(
                 "Could not connect to MongoDB or prepare the group collections. "
@@ -553,11 +548,33 @@ class MongoGroupStore:
         ]
         return _sort_memberships(memberships)
 
-    def create_membership(self, membership: dict[str, Any]) -> None:
-        try:
-            self._memberships.insert_one(
-                self._to_membership_document(membership)
+    def create_membership(
+        self, membership: dict[str, Any], *, enforce_capacity: bool = False
+    ) -> None:
+        document = self._to_membership_document(membership)
+
+        def admit(session):
+            # Write the same group document on every admission so concurrent
+            # transactions cannot both claim a slot from the same snapshot.
+            group_id = document["group_id"]
+            group = self._groups.find_one_and_update(
+                {"_id": group_id}, {"$inc": {"membership_revision": 1}}, session=session
             )
+            if group is None:
+                raise KeyError(group_id)
+            active = {"group_id": group_id, "status": "Active"}
+            if self._memberships.find_one({**active, "user_id": document["user_id"]}, session=session):
+                raise DuplicateMembershipError
+            if self._memberships.count_documents(active, session=session) >= group["max_member"]:
+                raise GroupCapacityError
+            self._memberships.insert_one(document, session=session)
+
+        try:
+            if enforce_capacity:
+                with self._client.start_session() as session:
+                    session.with_transaction(admit, write_concern=WriteConcern("majority"))
+            else:
+                self._memberships.insert_one(document)
         except self._duplicate_key_error as exc:
             raise DuplicateMembershipError from exc
 
@@ -601,13 +618,6 @@ class ExpenseStore(Protocol):
     ) -> tuple[dict, dict]: ...
 
 
-def _require_repayment_actor(expense, debt, group_id, actor_id, role):
-    if expense is None or debt is None or expense["groupId"] != group_id:
-        raise RepaymentNotFound
-    if debt[role] != actor_id:
-        raise RepaymentForbidden
-
-
 def _report_key(record):
     return record["expenseId"], record["debtorId"]
 
@@ -632,21 +642,6 @@ def _debt_rows(debts, reports):
     return rows
 
 
-def _split_shares(amount: int, participant_ids: list[str]) -> dict[str, int]:
-    """Split a whole-VND amount equally, distributing leftover dong one by one
-    in participant order, matching the frontend split rules."""
-    total = max(0, int(amount))
-    ids = list(dict.fromkeys(participant_ids))
-    if not ids:
-        return {}
-    base = total // len(ids)
-    remainder = total % len(ids)
-    return {
-        member_id: base + (1 if index < remainder else 0)
-        for index, member_id in enumerate(ids)
-    }
-
-
 def _build_obligations(
     expense: dict[str, Any], shares: dict[str, int], now_iso: str
 ) -> list[dict[str, Any]]:
@@ -654,10 +649,9 @@ def _build_obligations(
 
     paid_by = expense["paidBy"]
     obligations: list[dict[str, Any]] = []
-    for member_id in expense["participantIds"]:
+    for member_id, share in shares.items():
         if member_id == paid_by:
             continue
-        share = shares.get(member_id, 0)
         obligations.append(
             {
                 "id": f"obg_{secrets.token_hex(8)}",
@@ -734,8 +728,9 @@ class MemoryExpenseStore:
                 return None
             self._require_unlocked(expense)
             expense = {**expense, **changes}
+            require_non_payer(expense["paidBy"], expense["participantIds"])
             obligations = _build_obligations(
-                expense, _split_shares(expense["amount"], expense["participantIds"]),
+                expense, calculate_shares(expense["amount"], expense["participantIds"]),
                 expense["createdAt"],
             )
 
@@ -785,7 +780,7 @@ class MemoryExpenseStore:
         with self._lock:
             debt = self._obligations.get(obligation_id)
             expense = self._expenses.get(debt["expenseId"]) if debt else None
-            _require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
+            require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
             if debt["status"] != "unpaid" or any(
                 r["status"] == "pending" and _report_key(r) == _report_key(debt)
                 for r in self._reports.values()
@@ -812,7 +807,7 @@ class MemoryExpenseStore:
             expense = self._expenses.get(report["expenseId"]) if report else None
             debt = next((d for d in self._obligations.values()
                          if report and _report_key(d) == _report_key(report)), None)
-            _require_repayment_actor(expense, debt, group_id, actor_id, "creditorId")
+            require_repayment_actor(expense, debt, group_id, actor_id, "creditorId")
             if report["status"] != "pending" or debt["status"] != "pending":
                 raise RepaymentStateConflict
             report = {**report, "status": decision, "decidedAt": decided_at}
@@ -820,26 +815,6 @@ class MemoryExpenseStore:
             self._reports[report_id] = report
             self._obligations[debt["id"]] = debt
             return dict(report), dict(debt)
-
-
-def build_group_store(app: Flask) -> GroupStore:
-    uri = (app.config.get("MONGO_URI") or "").strip()
-    if uri:
-        try:
-            return MongoGroupStore(uri, app.config.get("MONGO_DB_NAME", "splitnest"))
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(
-                "Could not initialize the MongoDB group store. "
-                "Check MONGO_URI, network access, and database credentials."
-            ) from exc
-    if app.testing or app.config.get("USER_STORE") == "memory":
-        return MemoryGroupStore()
-    raise RuntimeError(
-        "MongoDB is not configured. Set MONGO_URI (or MONGO_URI) to persist "
-        "groups, or explicitly set USER_STORE=memory for temporary local data."
-    )
 
 
 # API obligation status <-> database status (AGENTS.md obligation enums).
@@ -856,17 +831,9 @@ _PENDING_REPORT_INDEX = "uniq_pending_repayment_report"
 
 
 class MongoExpenseStore:
-    """MongoDB-backed expense store for the deployed application.
+    """MongoDB-backed expense store using the configured database."""
 
-    Reuses the existing database connection from ``database.connection``
-    instead of creating a new MongoClient.
-    """
-
-    def __init__(self, db=None) -> None:
-        if db is None:
-            from database.connection import db as configured_db
-
-            db = configured_db
+    def __init__(self, db) -> None:
         self._client = db.client
         self._expenses = db["expenses"]
         self._obligations = db["repayment_obligations"]
@@ -998,6 +965,7 @@ class MongoExpenseStore:
             if expense is None:
                 return None
             updated = {**expense, **changes}
+            require_non_payer(updated["paidBy"], updated["participantIds"])
             document = self._to_expense_document(updated)
             document.pop("_id")
             result = self._expenses.update_one(
@@ -1008,7 +976,7 @@ class MongoExpenseStore:
                 raise ExpenseLockedError
             self._obligations.delete_many({"expense_id": expense_id}, session=session)
             obligations = _build_obligations(
-                updated, _split_shares(updated["amount"], updated["participantIds"]),
+                updated, calculate_shares(updated["amount"], updated["participantIds"]),
                 updated["createdAt"],
             )
             self._insert_obligations(obligations, session)
@@ -1090,7 +1058,7 @@ class MongoExpenseStore:
         def write(session):
             debt = self._to_obligation(self._obligations.find_one({"_id": obligation_id}, session=session))
             expense = self._repayment_expense(debt, session)
-            _require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
+            require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
             pair = {"expense_id": debt["expenseId"], "debtor_id": actor_id}
             if debt["status"] != "unpaid" or self._reports.find_one(
                 {**pair, "status": "Pending"}, session=session
@@ -1126,7 +1094,7 @@ class MongoExpenseStore:
             debt = self._to_obligation(self._obligations.find_one({
                 "expense_id": document["expense_id"], "debtor_id": document["debtor_id"],
             }, session=session))
-            _require_repayment_actor(self._repayment_expense(debt, session), debt,
+            require_repayment_actor(self._repayment_expense(debt, session), debt,
                                      group_id, actor_id, "creditorId")
             if document["status"] != "Pending" or debt["status"] != "pending":
                 raise RepaymentStateConflict
@@ -1155,23 +1123,3 @@ class MongoExpenseStore:
         )
         if result.matched_count != 1:
             raise RepaymentStateConflict
-
-
-def build_expense_store(app: Flask) -> ExpenseStore:
-    uri = (app.config.get("MONGO_URI") or "").strip()
-    if uri:
-        try:
-            return MongoExpenseStore()
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(
-                "Could not initialize the MongoDB expense store. "
-                "Check MONGO_URI, network access, and database credentials."
-            ) from exc
-    if app.testing or app.config.get("USER_STORE") == "memory":
-        return MemoryExpenseStore()
-    raise RuntimeError(
-        "MongoDB is not configured. Set MONGO_URI (or MONGO_URI) to persist "
-        "expenses, or explicitly set USER_STORE=memory for temporary local data."
-    )

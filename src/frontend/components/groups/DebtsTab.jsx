@@ -7,11 +7,12 @@ import EmptyState from '../ui/EmptyState.jsx'
 import Notice from '../ui/Notice.jsx'
 import StatCard from '../ui/StatCard.jsx'
 import { getMember } from '../../services/memberService.js'
+import { isApiGroup } from '../../services/groupService.js'
 import { formatDate, formatVND } from '../../utils/format.js'
 import { debtStatusMeta, visibleDebts } from '../../utils/selectors.js'
 
-function actionForDebt(debt, groupId, currentUserId) {
-  const base = `/groups/${groupId}/debts/${debt.id}`
+function actionForDebt(debt, group, currentUserId) {
+  const base = `/groups/${group.id}/debts/${debt.id}`
   const isDebtor = debt.from === currentUserId
 
   if (debt.status === 'pending' && !isDebtor) {
@@ -20,7 +21,7 @@ function actionForDebt(debt, groupId, currentUserId) {
   if (debt.status === 'unpaid' && isDebtor) {
     return { label: 'Report repayment', to: `${base}?view=report`, variant: 'primary' }
   }
-  if (debt.status === 'unpaid' && !isDebtor) {
+  if (!isApiGroup(group) && debt.status === 'unpaid' && !isDebtor) {
     return { label: 'VietQR', to: `${base}?view=vietqr`, variant: 'outline', icon: QrCode }
   }
   if (debt.status === 'settled') {
@@ -74,10 +75,10 @@ export default function DebtsTab({ group, expenses, debts, currentUserId }) {
                 <tbody>
                   {list.map((debt) => {
                     const expense = expenses.find((item) => item.id === debt.expenseId)
-                    const from = getMember(debt.from)
-                    const to = getMember(debt.to)
+                    const from = group.members?.find(({ id }) => id === debt.from) ?? getMember(debt.from)
+                    const to = group.members?.find(({ id }) => id === debt.to) ?? getMember(debt.to)
                     const meta = debtStatusMeta(debt.status)
-                    const action = actionForDebt(debt, group.id, currentUserId)
+                    const action = actionForDebt(debt, group, currentUserId)
                     const youAreDebtor = debt.from === currentUserId
 
                     return (

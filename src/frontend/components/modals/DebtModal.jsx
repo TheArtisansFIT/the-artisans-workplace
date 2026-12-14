@@ -69,11 +69,16 @@ export default function DebtModal() {
     confirmRepayment,
     rejectRepayment,
     currentUserId,
+    apiGroupIds,
   } = useData()
 
-  const debt = debts.find((item) => item.id === debtId)
+  const debt = debts.find((item) => item.id === debtId && item.groupId === groupId)
+  const isApiGroup = apiGroupIds.has(groupId)
   const requestedView = searchParams.get('view')
-  const [view, setView] = useState(VIEWS.includes(requestedView) ? requestedView : 'detail')
+  const [view, setView] = useState(() => {
+    if (isApiGroup && (requestedView === 'vietqr' || requestedView === 'qr')) return 'detail'
+    return VIEWS.includes(requestedView) ? requestedView : 'detail'
+  })
   const [result, setResult] = useState(null)
   const [report, setReport] = useState({
     date: todayInputValue(),
@@ -81,6 +86,8 @@ export default function DebtModal() {
     reference: '',
   })
   const [reportError, setReportError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [busy, setBusy] = useState(false)
   const [rejectMode, setRejectMode] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
   const [message, setMessage] = useState(
@@ -99,8 +106,8 @@ export default function DebtModal() {
 
   const expense = expenses.find((item) => item.id === debt.expenseId)
   const group = getGroup(groupId)
-  const debtor = getMember(debt.from)
-  const receiver = getMember(debt.to)
+  const debtor = group?.members?.find(({ id }) => id === debt.from) ?? getMember(debt.from)
+  const receiver = group?.members?.find(({ id }) => id === debt.to) ?? getMember(debt.to)
   const isDebtor = debt.from === currentUserId
   const isReceiver = debt.to === currentUserId
   const meta = debtStatusMeta(debt.status)
@@ -113,41 +120,41 @@ export default function DebtModal() {
         }
       : null
   const receiverBank =
-    debt.to === currentUserId ? profileBank : getMemberBankDetails(debt.to)
+    isApiGroup ? null : debt.to === currentUserId ? profileBank : getMemberBankDetails(debt.to)
   const qrValue = `${receiverBank?.bankName ?? 'Bank'}|${receiverBank?.accountNumber ?? ''}|${debt.amount}|${message}`
+
+  const runAction = async (type, operation, localDetails = {}) => {
+    if (busy) return
+    setBusy(true)
+    setActionError('')
+    try {
+      const saved = await operation()
+      setResult({
+        type,
+        amount: saved?.amount ?? debt.amount,
+        at: saved ? (type === 'reported' ? saved.createdAt : saved.decidedAt) : new Date().toISOString(),
+        ...(!isApiGroup ? localDetails : {}),
+      })
+      setView('result')
+    } catch (error) {
+      setActionError(error.message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const handleReport = (event) => {
     event.preventDefault()
-    if (!report.date) {
+    if (!isDebtor || debt.status !== 'unpaid') return
+    if (!isApiGroup && !report.date) {
       setReportError('Choose the date you made the payment.')
       return
     }
-    reportRepayment(debt.id, report)
-    setResult({
-      type: 'reported',
-      amount: debt.amount,
-      at: new Date().toISOString(),
-      method: report.method,
-    })
-    setView('result')
+    return runAction('reported', () => reportRepayment(debt.id, report), { method: report.method })
   }
 
-  const handleConfirm = () => {
-    confirmRepayment(debt.id)
-    setResult({ type: 'confirmed', amount: debt.amount, at: new Date().toISOString() })
-    setView('result')
-  }
-
-  const handleReject = () => {
-    rejectRepayment(debt.id, rejectReason)
-    setResult({
-      type: 'rejected',
-      amount: debt.amount,
-      at: new Date().toISOString(),
-      reason: rejectReason,
-    })
-    setView('result')
-  }
+  const handleConfirm = () => runAction('confirmed', () => confirmRepayment(debt.id))
+  const handleReject = () => runAction('rejected', () => rejectRepayment(debt.id, rejectReason), { reason: rejectReason })
 
   let title = 'Debt details'
   let description = `${expense?.description ?? 'Shared expense'} · ${group?.name ?? 'Private group'}`
@@ -171,7 +178,7 @@ export default function DebtModal() {
         <Button variant="ghost" onClick={() => setView('detail')}>
           Cancel
         </Button>
-        <Button type="submit" form="report-repayment-form" icon={Check}>
+        <Button type="submit" form="report-repayment-form" icon={Check} disabled={busy || !isDebtor || debt.status !== 'unpaid'}>
           Submit report
         </Button>
       </>
@@ -182,10 +189,10 @@ export default function DebtModal() {
         </Button>
         {!rejectMode && (
           <>
-            <Button variant="danger-ghost" icon={X} onClick={() => setRejectMode(true)}>
+            <Button variant="danger-ghost" icon={X} onClick={() => setRejectMode(true)} disabled={busy || !isReceiver || debt.status !== 'pending'}>
               Reject
             </Button>
-            <Button icon={Check} onClick={handleConfirm}>
+            <Button icon={Check} onClick={handleConfirm} disabled={busy || !isReceiver || debt.status !== 'pending'}>
               Confirm received
             </Button>
           </>
@@ -236,6 +243,7 @@ export default function DebtModal() {
       size="wide"
       footer={footer}
     >
+      {actionError && <Notice tone="error">{actionError}</Notice>}
       {view === 'detail' && (
         <>
           <div className="debt-hero">
@@ -297,13 +305,13 @@ export default function DebtModal() {
                   <Button icon={ArrowRight} onClick={() => setView('report')}>
                     Report repayment
                   </Button>
-                  <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
+                  {!isApiGroup && <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
                     Generate VietQR
-                  </Button>
+                  </Button>}
                 </>
               )}
 
-              {isReceiver && debt.status === 'unpaid' && (
+              {!isApiGroup && isReceiver && debt.status === 'unpaid' && (
                 <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
                   Generate VietQR
                 </Button>
@@ -360,6 +368,7 @@ export default function DebtModal() {
                 <span className="help" id="report-amount-help">Must equal the outstanding debt.</span>
               </div>
 
+              {!isApiGroup && <>
               <Field
                 label="Payment date"
                 htmlFor="report-date"
@@ -421,6 +430,7 @@ export default function DebtModal() {
                 />
               </Field>
 
+              </>}
               <Notice tone="warning">
                 Submitting this form does not move money or verify a bank transaction. {receiver?.name} must confirm receipt.
               </Notice>
@@ -432,9 +442,9 @@ export default function DebtModal() {
               <div className="summary-row"><span>Receiver</span><strong>{receiver?.name}{isReceiver ? ' (you)' : ''}</strong></div>
               <div className="summary-row"><span>Outstanding</span><strong>{formatVND(debt.amount)}</strong></div>
               <div className="summary-row"><span>After confirmation</span><strong>0 VND</strong></div>
-              <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
+              {!isApiGroup && <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
                 Generate VietQR
-              </Button>
+              </Button>}
             </aside>
           </div>
         </form>
@@ -446,7 +456,7 @@ export default function DebtModal() {
             <div className="person" style={{ marginBottom: 18 }}>
               <Avatar member={debtor} size="lg" />
               <div>
-                <h3 className="panel__title flush">{debtor?.name} reported a {debt.method?.toLowerCase()}</h3>
+                <h3 className="panel__title flush">{debtor?.name} reported a {debt.method?.toLowerCase() ?? 'repayment'}</h3>
                 <p className="panel__subtitle" style={{ margin: '3px 0 0' }}>
                   Submitted {formatDateTime(debt.reportedAt)}
                 </p>
@@ -465,7 +475,7 @@ export default function DebtModal() {
 
             {rejectMode && (
               <div style={{ marginTop: 16 }}>
-                <Field
+                {!isApiGroup && <Field
                   label="Reason for rejection"
                   htmlFor="reject-reason"
                   hint="This is shown to the debtor so they can fix the report."
@@ -479,9 +489,9 @@ export default function DebtModal() {
                     maxLength={200}
                     autoFocus
                   />
-                </Field>
+                </Field>}
                 <div className="inline">
-                  <Button variant="danger" icon={X} onClick={handleReject}>
+                  <Button variant="danger" icon={X} onClick={handleReject} disabled={busy || !isReceiver || debt.status !== 'pending'}>
                     Reject repayment
                   </Button>
                   <Button variant="ghost" onClick={() => setRejectMode(false)}>
