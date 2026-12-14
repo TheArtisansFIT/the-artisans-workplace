@@ -117,6 +117,17 @@ export function DataProvider({ children }) {
     [],
   )
 
+  // Add a group that already exists on the backend (for example after joining
+  // through an invitation link) so the group workspace opens and its expenses
+  // are fetched from the API like any other API-backed group.
+  const addGroup = useCallback(
+    (group) => {
+      setGroups((current) => [...current, group])
+      setApiGroupIds((current) => new Set(current).add(group.id))
+    },
+    [],
+  )
+
   const addExpense = useCallback(
     async (groupId, values) => {
       const isApiGroup = apiGroupIds.has(groupId)
@@ -242,6 +253,7 @@ export function DataProvider({ children }) {
       getGroup,
       getGroupMembers,
       createGroup,
+      addGroup,
       addExpense,
       updateExpense,
       deleteExpense,
@@ -263,6 +275,7 @@ export function DataProvider({ children }) {
       getGroup,
       getGroupMembers,
       createGroup,
+      addGroup,
       addExpense,
       updateExpense,
       deleteExpense,

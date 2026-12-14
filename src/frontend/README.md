@@ -64,7 +64,7 @@ is unchecked), and the user snapshot is stored under `splitnest.session`.
 | Join group by invite | `/join/:inviteToken` |
 | Profile & bank details | `/profile` |
 
-A reusable demo invite is available at `/join/HoiAn2026`.
+Invite links are generated per group from the backend (`GET /api/groups/:groupId/invitation`) and have the form `/join/:joinCode`. The demo seed invite links no longer drive the join flow.
 
 ## Project structure
 

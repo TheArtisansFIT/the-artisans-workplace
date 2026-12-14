@@ -1,8 +1,4 @@
-import {
-  initialGroups,
-  inviteTokenLookup,
-  invitedGroups,
-} from '../data/seedData.js'
+import { initialGroups, invitedGroups } from '../data/seedData.js'
 import { request } from './httpClient.js'
 
 function slugify(value) {
@@ -23,12 +19,14 @@ export function findGroup(groups, groupId) {
   return groups.find((group) => group.id === groupId) ?? null
 }
 
-export function findGroupByInviteToken(groups, inviteToken) {
-  const mappedGroupId = inviteTokenLookup[inviteToken]
-  return (
-    groups.find(
-      (group) => group.id === mappedGroupId || group.inviteToken === inviteToken,
-    ) ?? null
+export async function previewInvitation(joinCode) {
+  return request(`/invitations/${encodeURIComponent(joinCode)}`)
+}
+
+export async function joinInvitation(joinCode) {
+  return request(
+    `/invitations/${encodeURIComponent(joinCode)}/join`,
+    { method: 'POST' },
   )
 }
 
