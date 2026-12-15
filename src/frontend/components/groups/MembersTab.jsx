@@ -41,6 +41,7 @@ export default function MembersTab({ group, expenses, currentUserId }) {
   const hasUnsettledDebts = userGroupDebts.some(
     (debt) => debt.from === currentUserId && debt.status !== 'settled',
   )
+
   // The organizer cannot leave their own group under any circumstances.
   const leaveBlocker = isOrganizer
     ? 'The group organizer cannot leave their own group.'
@@ -279,6 +280,7 @@ export default function MembersTab({ group, expenses, currentUserId }) {
         </Modal>
       )}
 
+      {isOrganizer ? 
       <section className="panel" id="invite" style={{ marginTop: 20 }}>
         <div className="panel__head">
           <div>
@@ -332,6 +334,9 @@ export default function MembersTab({ group, expenses, currentUserId }) {
           </div>
         </div>
       </section>
+      :
+        <></>
+      }
     </>
   )
 }
