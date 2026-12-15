@@ -13,7 +13,7 @@ from backend.store import MongoExpenseStore
 from database.collection import (
     expenses_validator, repayment_obligations_validator, repayment_reports_validator,
 )
-from database.initialize import initialize_repayment_report_indexes
+from database.indexes import ensure_repayment_report_indexes
 from test_debts import BASE, decide, record, submit
 
 
@@ -31,7 +31,7 @@ def mongo_store(seeded_app):
                 ("repayment_reports", repayment_reports_validator),
             ):
                 database.create_collection(name, validator={"$jsonSchema": validator})
-            initialize_repayment_report_indexes(database.repayment_reports)
+            ensure_repayment_report_indexes(database.repayment_reports)
             store = MongoExpenseStore(database)
             seeded_app.extensions["expense_store"] = store
             yield store, database

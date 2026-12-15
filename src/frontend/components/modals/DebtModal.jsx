@@ -132,7 +132,11 @@ export default function DebtModal() {
       setResult({
         type,
         amount: saved?.amount ?? debt.amount,
-        at: saved ? (type === 'reported' ? saved.createdAt : saved.decidedAt) : new Date().toISOString(),
+        at: saved
+          ? type === 'reported'
+            ? saved.report?.createdAt
+            : saved.debt?.confirmedAt ?? saved.report?.decidedAt
+          : new Date().toISOString(),
         ...(!isApiGroup ? localDetails : {}),
       })
       setView('result')
@@ -609,7 +613,11 @@ export default function DebtModal() {
                 Download QR
               </Button>
             </div>
-            <p className="qr-caption">Illustrative code. The production build will use a valid VietQR payload.</p>
+            <p className="qr-caption">
+              Illustrative placeholder only — not a functional VietQR payment
+              code. Complete the transfer in a banking app, then report it in
+              SplitNest.
+            </p>
           </section>
 
           <aside className="panel debt-summary">

@@ -106,12 +106,11 @@ class MongoUserStore:
                 self._client = db.client
                 database = db
             self._users = database["users"]
-            self._users.create_index("email", unique=True)
         except Exception as exc:
             if db is None and hasattr(self, "_client"):
                 self._client.close()
             raise RuntimeError(
-                "Could not connect to MongoDB or prepare the users collection. "
+                "Could not connect to MongoDB or access the users collection. "
                 "Check MONGO_URI, network access, and database credentials."
             ) from exc
 
@@ -317,6 +316,27 @@ class MemoryGroupStore:
                     raise GroupCapacityError
             self._memberships[membership["id"]] = dict(membership)
 
+    def remove_membership(
+        self, group_id: str, user_id: str, status: str = "Left"
+    ) -> bool:
+        """Deactivate a membership. Soft-deletes so the audit trail is kept.
+
+        ``status`` is ``"Left"`` when the member leaves themselves and
+        ``"Removed"`` when an organizer removes another member, matching the
+        membership status enum.
+        """
+        with self._lock:
+            for membership_id, membership in list(self._memberships.items()):
+                if (
+                    membership["groupId"] == group_id
+                    and membership["userId"] == user_id
+                    and membership["status"] == "Active"
+                ):
+                    membership["status"] = status
+                    self._memberships[membership_id] = dict(membership)
+                    return True
+        return False
+
 
 def _sort_memberships(
     memberships: list[dict[str, Any]],
@@ -352,7 +372,7 @@ class MongoGroupStore:
     def __init__(self, uri: str | None = None, database_name: str = "splitnest", *, db=None) -> None:
         try:
             from pymongo import MongoClient
-            from pymongo.errors import DuplicateKeyError, OperationFailure
+            from pymongo.errors import DuplicateKeyError
         except ImportError as exc:  # pragma: no cover - depends on deployment setup
             raise RuntimeError(
                 "MONGO_URI is set but pymongo is not installed. "
@@ -371,50 +391,13 @@ class MongoGroupStore:
             self._groups = database["groups"]
             self._memberships = database["group_memberships"]
             self._invitations = database["group_invitations"]
-
-            self._groups.create_index("creator_id")
-            self._ensure_index(
-                self._memberships,
-                [("group_id", 1), ("user_id", 1)],
-                name="uniq_active_membership",
-                error_type=OperationFailure,
-                unique=True,
-                partialFilterExpression={"status": "Active"},
-            )
-            self._memberships.create_index("user_id")
-            self._invitations.create_index("join_code", unique=True)
-            self._invitations.create_index("group_id", unique=True)
         except Exception as exc:
             if db is None and hasattr(self, "_client"):
                 self._client.close()
             raise RuntimeError(
-                "Could not connect to MongoDB or prepare the group collections. "
+                "Could not connect to MongoDB or access the group collections. "
                 "Check MONGO_URI, network access, and database credentials."
             ) from exc
-
-    @staticmethod
-    def _ensure_index(
-        collection: Any,
-        keys: Any,
-        *,
-        name: str,
-        error_type: type[Exception],
-        **options: Any,
-    ) -> None:
-        """Create an index, replacing legacy same-key indexes with other options."""
-        wanted = keys if isinstance(keys, list) else [(keys, 1)]
-        for existing_name, spec in collection.index_information().items():
-            if existing_name in {"_id_", name}:
-                continue
-            if spec.get("key") == wanted:
-                collection.drop_index(existing_name)
-        try:
-            collection.create_index(keys, name=name, **options)
-        except error_type as exc:
-            if getattr(exc, "code", None) not in {85, 86}:
-                raise
-            collection.drop_index(name)
-            collection.create_index(keys, name=name, **options)
 
     @staticmethod
     def _to_group(document: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -577,6 +560,21 @@ class MongoGroupStore:
                 self._memberships.insert_one(document)
         except self._duplicate_key_error as exc:
             raise DuplicateMembershipError from exc
+
+    def remove_membership(
+        self, group_id: str, user_id: str, status: str = "Left"
+    ) -> bool:
+        """Deactivate a membership. Soft-deletes so the audit trail is kept.
+
+        ``status`` is ``"Left"`` when the member leaves themselves and
+        ``"Removed"`` when an organizer removes another member, matching the
+        membership status enum and the collection validator.
+        """
+        result = self._memberships.update_one(
+            {"group_id": group_id, "user_id": user_id, "status": "Active"},
+            {"$set": {"status": status}},
+        )
+        return result.modified_count > 0
 
 
 ExpenseSnapshot = tuple[dict[str, Any], list[dict[str, Any]]]
@@ -838,12 +836,6 @@ class MongoExpenseStore:
         self._expenses = db["expenses"]
         self._obligations = db["repayment_obligations"]
         self._reports = db["repayment_reports"]
-        self._expenses.create_index([("group_id", 1), ("created_at", 1)])
-        self._expenses.create_index("creator_id")
-        self._obligations.create_index(
-            [("expense_id", 1), ("debtor_id", 1)], unique=True
-        )
-        self._obligations.create_index([("debtor_id", 1), ("status", 1)])
 
     @staticmethod
     def _to_expense(document: dict[str, Any] | None) -> dict[str, Any] | None:

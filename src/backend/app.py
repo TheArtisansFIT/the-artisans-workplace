@@ -32,7 +32,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(__name__)
 
     app.config.from_mapping(
-        SECRET_KEY=os.environ.get("SECRET_KEY", "splitnest-local-development-secret"),
+        SECRET_KEY=os.environ.get("SECRET_KEY"),
         SESSION_MAX_AGE_SECONDS=int(
             os.environ.get("SESSION_MAX_AGE_SECONDS", str(60 * 60 * 24 * 7))
         ),
@@ -49,7 +49,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             "PUBLIC_APP_URL", "http://localhost:5173"
         ),
         USER_STORE=os.environ.get("USER_STORE", "").strip().lower(),
-        SEED_DEMO_USER=os.environ.get("SEED_DEMO_USER", "true").lower()
+        SEED_DEMO_USER=os.environ.get("SEED_DEMO_USER", "false").lower()
         in {"1", "true", "yes"},
         CORS_ORIGINS=_split_origins(
             os.environ.get(
@@ -58,6 +58,27 @@ def create_app(test_config: dict | None = None) -> Flask:
             )
         ),
     )
+
+    # Reject insecure or missing session secrets in production-like deployments.
+    # Local memory-store and test runs may fall back to a development default.
+    if not app.config.get("SECRET_KEY"):
+        if app.testing or app.config.get("USER_STORE") == "memory":
+            app.config["SECRET_KEY"] = "splitnest-local-development-secret"
+        else:
+            raise RuntimeError(
+                "SECRET_KEY must be set via environment variable. "
+                "See .env.example for required production settings."
+            )
+    elif (
+        app.config["SECRET_KEY"] == "splitnest-local-development-secret"
+        and not app.testing
+        and app.config.get("USER_STORE") != "memory"
+    ):
+        raise RuntimeError(
+            "SECRET_KEY is using the insecure development default. "
+            "Set SECRET_KEY to a long random production value."
+        )
+
     if test_config:
         app.config.update(test_config)
     uri = (app.config.get("MONGO_URI") or "").strip()

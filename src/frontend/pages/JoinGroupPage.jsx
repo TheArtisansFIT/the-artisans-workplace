@@ -18,16 +18,31 @@ export default function JoinGroupPage() {
   const knownGroup = findGroupByInviteToken(groups, inviteToken)
   const localGroup = knownGroup && !isApiGroup(knownGroup) ? knownGroup : null
   const [preview, setPreview] = useState(null)
+  const [previewing, setPreviewing] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     if (localGroup || !isAuthenticated) return undefined
     let active = true
+    setPreviewing(true)
     previewApiInvitation(inviteToken).then(
-      (result) => { if (active) setPreview({ inviteToken, ...result }) },
-      (failure) => { if (active) setPreview({ inviteToken, error: failure.message }) },
+      (result) => {
+        if (active) {
+          setPreview({ inviteToken, ...result })
+          setPreviewing(false)
+        }
+      },
+      (failure) => {
+        if (active) {
+          setPreview({ inviteToken, error: failure.message })
+          setPreviewing(false)
+        }
+      },
     )
-    return () => { active = false }
+    return () => {
+      active = false
+      setPreviewing(false)
+    }
   }, [inviteToken, isAuthenticated, localGroup, user?.id])
   const currentPreview = preview?.inviteToken === inviteToken ? preview : null
   const group = localGroup ?? currentPreview?.group
@@ -36,7 +51,7 @@ export default function JoinGroupPage() {
   const authLink = `/login?redirect=${encodeURIComponent(currentPath)}`
 
   const handleJoin = async () => {
-    if (!group) return
+    if (!group || busy) return
     setBusy(true)
     setError('')
     try {
@@ -94,7 +109,7 @@ export default function JoinGroupPage() {
               Your invite link is kept as the return address.
             </p>
           </section>
-        ) : loading ? (
+        ) : previewing ? (
           <section className="join-card">
             <span className="join-card__icon" aria-hidden="true">
               <Loader2 size={30} />

@@ -181,3 +181,46 @@ def get_group_members(group_id: str):
         )
 
     return jsonify(members=members)
+
+
+@groups_bp.delete("/<group_id>/members/<user_id>")
+@login_required
+def remove_group_member(group_id: str, user_id: str):
+    """Remove a member from a group (UC-06 / FR-13).
+
+    A member may always leave themselves. Only the organizer may remove
+    another member, and the organizer or the last member cannot be removed.
+    """
+    actor = g.current_user["id"]
+    group = require_group(group_id)
+    require_member(group_id, actor)
+
+    membership = get_group_store().find_membership(group_id, user_id)
+    if membership is None:
+        raise ApiError(404, "Member not found.", "not_found")
+
+    active_count = len(get_group_store().list_active_memberships(group_id))
+
+    # A member may always leave themselves, but not if they are the last member.
+    if user_id == actor:
+        if active_count <= 1:
+            raise ApiError(409, "The last member cannot leave the group.", "conflict")
+        get_group_store().remove_membership(group_id, user_id, status="Left")
+        return jsonify(status="ok"), 200
+
+    # Only the organizer can remove other members.
+    require_role(
+        group_id,
+        actor,
+        "Organizer",
+        message="Only the group organizer can remove members.",
+    )
+    # The organizer cannot be removed.
+    if membership["role"] == "Organizer":
+        raise ApiError(403, "The group organizer cannot be removed.", "forbidden")
+    # The last member cannot be removed.
+    if active_count <= 1:
+        raise ApiError(409, "The last member cannot be removed.", "conflict")
+
+    get_group_store().remove_membership(group_id, user_id, status="Removed")
+    return jsonify(status="ok"), 200

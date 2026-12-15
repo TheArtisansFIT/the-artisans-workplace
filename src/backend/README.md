@@ -32,10 +32,11 @@ python -m pip install -r src/backend/requirements.txt
 Copy `.env.example` to `.env` in the repository root, then set `MONGO_URI` to
 your MongoDB connection string. For MongoDB Atlas, create a database user, allow
 the backend host in Network Access, and replace the example URI; URL-encode
-special characters in the username or password. The backend pings MongoDB and
-creates a unique index on user email before it starts. It will fail fast if the
-database is missing or unreachable instead of silently switching to temporary
-storage. User records are mapped to the collection's validated snake_case
+special characters in the username or password. The backend pings MongoDB on
+startup and fails fast if the database is missing or unreachable instead of
+silently switching to temporary storage. Collection indexes are provisioned by
+`python src/database/initialize.py` (one-time setup, safe to re-run) rather than
+on every boot. User records are mapped to the collection's validated snake_case
 fields (`display_name`, `hashed_password`, and `created_at`) and mapped back to
 the API's camelCase fields.
 

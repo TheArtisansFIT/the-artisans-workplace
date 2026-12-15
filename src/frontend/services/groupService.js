@@ -66,9 +66,10 @@ export async function fetchGroupMembers(groupId) {
   )
 
   return members.map(
-    ({ userId, displayName, role, joinedAt }) => ({
+    ({ userId, displayName, email, role, joinedAt }) => ({
       id: userId,
       name: displayName || 'Member',
+      email: email ?? '',
       role,
       joinedAt,
       color: '#5a4a87',
@@ -132,6 +133,14 @@ export function removeMember(group, memberId) {
     ...group,
     memberIds: group.memberIds.filter((id) => id !== memberId),
   }
+}
+
+// Remove a member from an API-backed group.
+export async function removeMemberFromApi(groupId, memberId) {
+  await request(
+    `/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(memberId)}`,
+    { method: 'DELETE' },
+  )
 }
 
 export function setMemberRole(group, memberId, role) {
