@@ -34,9 +34,6 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "displayName": user["displayName"],
         "email": user["email"],
         "memberSince": user["memberSince"],
-        "bankName": user.get("bankName"),
-        "accountNumber": user.get("accountNumber"),
-        "accountHolder": user.get("accountHolder"),
     }
 
 
@@ -106,8 +103,8 @@ def register():
     fields: dict[str, str] = {}
     if len(display_name) < 2:
         fields["displayName"] = "Enter a display name with at least 2 characters."
-    elif len(display_name) > 80:
-        fields["displayName"] = "Use 80 characters or fewer for the display name."
+    elif len(display_name) > 100:
+        fields["displayName"] = "Use 100 characters or fewer for the display name."
 
     if not email:
         fields["email"] = "Enter your email address."

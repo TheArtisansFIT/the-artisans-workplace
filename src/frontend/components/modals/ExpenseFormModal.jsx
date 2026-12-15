@@ -20,7 +20,7 @@ export default function ExpenseFormModal() {
   const isEditing = Boolean(expenseId)
 
   const currentMember = { id: currentUserId, name: profile.displayName }
-  const members = getMembers(group?.memberIds, currentMember)
+  const members = group?.members ?? getMembers(group?.memberIds, currentMember)
   const defaultParticipants = existing?.participantIds ?? group?.memberIds ?? []
   const [values, setValues] = useState({
     description: existing?.description ?? '',
@@ -35,12 +35,13 @@ export default function ExpenseFormModal() {
 
   const close = () => navigate(`/groups/${groupId}?tab=expenses`)
 
+  const amount = parseExpenseAmount(values.amount)
   const shares = useMemo(
-    () => splitEqually(Number(values.amount) || 0, values.participantIds),
-    [values.amount, values.participantIds],
+    () => splitEqually(amount ?? 0, values.participantIds),
+    [amount, values.participantIds],
   )
   const remainder = values.participantIds.length
-    ? (Math.max(0, Math.floor(Number(values.amount) || 0)) % values.participantIds.length)
+    ? ((amount ?? 0) % values.participantIds.length)
     : 0
 
   const update = (event) => {
@@ -73,18 +74,22 @@ export default function ExpenseFormModal() {
   const handleSubmit = async (event) => {
     event.preventDefault()
     setSubmitError('')
-    const amount = Number(values.amount)
     const nextErrors = {}
     if (!values.description.trim()) nextErrors.description = 'Add a short description.'
+    else if (characterCount(values.description.trim()) > EXPENSE_DESCRIPTION_MAX) {
+      nextErrors.description = `Use ${EXPENSE_DESCRIPTION_MAX} characters or fewer.`
+    }
     if (!values.amount) {
       nextErrors.amount = 'Enter an amount.'
-    } else if (!Number.isInteger(amount) || amount <= 0) {
-      nextErrors.amount = 'Enter whole đồng only, greater than 0.'
+    } else if (amount === null) {
+      nextErrors.amount = `Enter whole đồng from 1 to ${formatVND(EXPENSE_AMOUNT_MAX)}.`
     }
     if (!values.date) nextErrors.date = 'Choose a date.'
     if (!values.paidBy) nextErrors.paidBy = 'Choose who paid.'
     if (values.participantIds.length === 0) {
       nextErrors.participants = 'Select at least one participant.'
+    } else if (values.participantIds.every((id) => id === values.paidBy)) {
+      nextErrors.participants = 'Select at least one participant other than the payer.'
     }
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) return
@@ -191,7 +196,6 @@ export default function ExpenseFormModal() {
                 onChange={update}
                 placeholder="e.g. Dinner at Bánh Xèo 46A"
                 autoFocus
-                maxLength={120}
                 aria-invalid={Boolean(errors.description) || undefined}
                 aria-describedby="expense-description-help"
               />
@@ -202,16 +206,14 @@ export default function ExpenseFormModal() {
                 label="Amount"
                 htmlFor="expense-amount"
                 error={errors.amount}
-                hint="Whole đồng, greater than 0."
+                hint={`Whole đồng from 1 to ${formatVND(EXPENSE_AMOUNT_MAX)}.`}
                 hintId="expense-amount-help"
               >
                 <div className="input-wrap">
                   <input
                     id="expense-amount"
                     name="amount"
-                    type="number"
-                    min="1"
-                    step="1"
+                    type="text"
                     inputMode="numeric"
                     className={`input ${errors.amount ? 'input--error' : ''}`}
                     value={values.amount}
@@ -301,27 +303,27 @@ export default function ExpenseFormModal() {
 
           <aside
             className={`split-preview ${
-              values.participantIds.length === 0 || Number(values.amount) <= 0
+              values.participantIds.length === 0 || amount === null
                 ? 'split-preview--empty'
                 : ''
             }`}
             aria-live="polite"
           >
             <h3>Split preview</h3>
-            {values.participantIds.length === 0 || Number(values.amount) <= 0 ? (
+            {values.participantIds.length === 0 || amount === null ? (
               <p className="split-preview__intro">
                 Enter a valid amount and select at least one participant to calculate each member’s share.
               </p>
             ) : (
               <>
                 <p className="split-preview__intro">
-                  {formatVND(Number(values.amount))} ÷ {values.participantIds.length} ={' '}
-                  {formatVND(Math.floor(Number(values.amount) / values.participantIds.length))} each
-                  {remainder > 0 && ', with leftover đồng assigned in member order'}.
+                  {formatVND(amount)} ÷ {values.participantIds.length} ={' '}
+                  {formatVND(Math.floor(amount / values.participantIds.length))} each
+                   {remainder > 0 && ', with leftover đồng assigned in member-ID order'}.
                 </p>
                 {values.participantIds.map((memberId) => {
-                  const member = getMember(memberId, currentMember)
-                  const extra = remainder > 0 && values.participantIds.indexOf(memberId) < remainder
+                   const member = members.find(({ id }) => id === memberId) ?? getMember(memberId, currentMember)
+                    const extra = shares[memberId] > Math.floor(amount / values.participantIds.length)
                   return (
                     <div className="split-preview__line" key={memberId}>
                       <span>
@@ -335,7 +337,7 @@ export default function ExpenseFormModal() {
                 })}
                 <div className="split-preview__total">
                   <span>Total</span>
-                  <span>{formatVND(Number(values.amount))}</span>
+                  <span>{formatVND(amount)}</span>
                 </div>
               </>
             )}
@@ -351,3 +353,4 @@ export default function ExpenseFormModal() {
     </Modal>
   )
 }
+import { characterCount, EXPENSE_AMOUNT_MAX, EXPENSE_DESCRIPTION_MAX, parseExpenseAmount } from '../../utils/inputValidation.js'

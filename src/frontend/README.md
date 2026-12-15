@@ -64,7 +64,7 @@ is unchecked), and the user snapshot is stored under `splitnest.session`.
 | Join group by invite | `/join/:inviteToken` |
 | Profile & bank details | `/profile` |
 
-A reusable demo invite is available at `/join/HoiAn2026`.
+Invite links are generated per group from the backend (`GET /api/groups/:groupId/invitation`) and have the form `/join/:joinCode`. The demo seed invite links no longer drive the join flow.
 
 ## Project structure
 
@@ -88,23 +88,40 @@ main.jsx      App entry point and provider setup
 
 Authentication, sessions and bank details use the Flask API through
 `services/httpClient.js` and `services/authService.js`. Group, expense, debt,
-member and profile behavior is isolated in their respective services; those
-services currently use `data/seedData.js` as a local mock source.
+member and profile behavior is isolated in their respective services.
+API-backed groups use invitation preview/join, active members, expenses, debts,
+and repayment endpoints. Demo groups continue to use `data/seedData.js`.
+Session restoration uses `/api/auth/me` for identity only. The profile screen
+loads saved bank details through `/api/users/me` and keeps them in screen state,
+outside the browser session snapshot.
 `context/DataContext.jsx` coordinates UI state and delegates domain operations
 to those services. The working copy is persisted in `localStorage` as one record
 per group, expense and debt under the `splitnest.data.v2.*` keys, so a refresh
 does not discard a demo session and adding one record does not rewrite the
-whole data model. Data saved by older builds under `splitnest.data.v1` is
+whole data model. API-backed group references are retained across reloads,
+while their expenses and debts are fetched for the signed-in account rather than
+restored from demo storage. Data saved by older builds under `splitnest.data.v1` is
 migrated automatically. To reset the demo, clear site data for
 `localhost:5173`.
 
 The Vite dev server proxies `/api` to `http://127.0.0.1:5000`. Set
-`VITE_API_BASE_URL` to point at a different API origin. Replace the mock
-implementations in `groupService.js`, `expenseService.js`,
-and `debtService.js` with API calls as the group, expense, debt and history
-endpoints are added. VietQR rendering is an illustrative local
-placeholder and should be replaced with a valid VietQR payload during that
-integration.
+`VITE_API_BASE_URL` to point at a different API origin for production (see
+`src/frontend/.env.example`). VietQR rendering is an illustrative local
+placeholder and is not a functional payment code.
+
+## Deployment
+
+- Build with `npm run build`. The app is a SPA using `BrowserRouter`; serve
+  `index.html` for every frontend route (SPA fallback) so deep links and page
+  refreshes work, e.g. `/groups/:groupId/expenses/new`.
+- Assets are root-relative (`/assets/...`). Deploy at the root path, or set
+  the Vite `base` option in `vite.config.js` for subpath hosting.
+- The frontend and backend must share an origin, or set `VITE_API_BASE_URL`
+  and add the frontend origin to the backend `CORS_ORIGINS`.
+- Serve over HTTPS in production; session tokens persist in browser storage.
+- Required backend production settings: `SECRET_KEY`, `SEED_DEMO_USER=false`,
+  `MONGODB_URI`, `CORS_ORIGINS`, `PUBLIC_APP_URL` (see `.env.example`).
+- Provision MongoDB indexes once: `python src/database/initialize.py`.
 
 ## Notes
 
@@ -113,3 +130,7 @@ integration.
 - Modals are route-backed, so browser back/forward and deep links work.
 - Expense editing locks once a repayment request exists, matching the intended
   settlement rules.
+- The expense form accepts 1–255 trimmed description characters and whole
+  amounts from 1 to 1,000,000,000 VND. API-backed expense details and personal
+  share totals use the stored allocations; local demo expenses are calculated
+  from seed or local data.

@@ -23,9 +23,7 @@ def test_register_creates_account_and_returns_session(client: FlaskClient) -> No
     assert body["token"]
     assert body["user"]["displayName"] == "Minh"
     assert body["user"]["email"] == "minh@example.com"
-    assert body["user"]["bankName"] is None
-    assert body["user"]["accountNumber"] is None
-    assert body["user"]["accountHolder"] is None
+    assert not {"bankName", "accountNumber", "accountHolder"}.intersection(body["user"])
     assert "bankDetails" not in body["user"]
     assert "bank_details" not in body["user"]
     assert "passwordHash" not in body["user"]
@@ -66,6 +64,17 @@ def test_register_rejects_short_password(client: FlaskClient) -> None:
 
     assert response.status_code == 400
     assert "password" in response.get_json()["error"]["fields"]
+
+
+def test_registration_accepts_aligned_text_bounds_and_rejects_overflow(client):
+    name = "ế" * 99 + "\U0001f600"
+    email = "x" * 242 + "@example.com"
+    payload = {"displayName": f" {name} ", "email": email, "password": "p" * 128}
+    result = client.post("/api/auth/register", json=payload)
+    assert result.status_code == 201 and result.json["user"]["displayName"] == name
+    invalid = client.post("/api/auth/register", json={key: value + "x" for key, value in payload.items()})
+    assert invalid.status_code == 400
+    assert set(invalid.json["error"]["fields"]) == {"displayName", "email", "password"}
 
 
 def test_passwords_are_hashed(app: Flask, client: FlaskClient) -> None:
@@ -182,7 +191,17 @@ def test_demo_account_is_seeded_for_the_frontend() -> None:
     )
 
     assert response.status_code == 200
-    user = response.get_json()["user"]
+    session = response.get_json()
+    assert session["token"]
+    private = {"bankName", "accountNumber", "accountHolder", "bankDetails", "bank_details"}
+    assert private.isdisjoint(session["user"])
+    headers = auth_header(session["token"])
+    identity = client.get("/api/auth/me", headers=headers)
+    assert identity.status_code == 200
+    assert private.isdisjoint(identity.json["user"])
+    profile = client.get("/api/users/me", headers=headers)
+    assert profile.status_code == 200
+    user = profile.json["user"]
     assert user["bankName"] == "Vietcombank"
     assert user["accountNumber"] == "0123456789"
     assert user["accountHolder"] == "LE QUANG MINH"

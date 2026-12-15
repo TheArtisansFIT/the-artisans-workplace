@@ -1,10 +1,10 @@
 /**
  * Split a whole-VND amount equally. Leftover dong are distributed one by one
- * in the supplied participant order, matching the project business rules.
+ * in fixed member-ID order (FR-21).
  */
 export function splitEqually(amount, participantIds) {
   const total = Math.max(0, Math.floor(Number(amount) || 0))
-  const ids = [...new Set(participantIds)]
+  const ids = [...new Set(participantIds)].sort()
   if (ids.length === 0) return {}
 
   const base = Math.floor(total / ids.length)

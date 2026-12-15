@@ -1,6 +1,8 @@
 from flask import Flask
 from flask.testing import FlaskClient
 
+from conftest import OTHER_USER_ID, TEST_GROUP_ID, TEST_USER_ID
+
 
 def auth_header(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
@@ -134,3 +136,96 @@ def test_group_response_excludes_bank_details(
     assert "bankName" not in response.get_data(as_text=True)
     assert "accountNumber" not in response.get_data(as_text=True)
     assert "accountHolder" not in response.get_data(as_text=True)
+
+
+def test_organizer_can_remove_another_member(seeded_app, client, auth_headers) -> None:
+    response = client.delete(
+        f"/api/groups/{TEST_GROUP_ID}/members/{OTHER_USER_ID}",
+        headers=auth_headers,
+    )
+    assert response.status_code == 200
+    assert response.get_json()["status"] == "ok"
+
+    store = seeded_app.extensions["group_store"]
+    assert store.find_membership(TEST_GROUP_ID, OTHER_USER_ID) is None
+    remaining = store.list_active_memberships(TEST_GROUP_ID)
+    assert len(remaining) == 1
+    assert remaining[0]["userId"] == TEST_USER_ID
+
+
+def test_member_can_leave_themselves(seeded_app, client, other_auth_headers) -> None:
+    response = client.delete(
+        f"/api/groups/{TEST_GROUP_ID}/members/{OTHER_USER_ID}",
+        headers=other_auth_headers,
+    )
+    assert response.status_code == 200
+
+    store = seeded_app.extensions["group_store"]
+    assert store.find_membership(TEST_GROUP_ID, OTHER_USER_ID) is None
+
+
+def test_non_organizer_cannot_remove_another_member(
+    seeded_app, client, other_auth_headers
+) -> None:
+    response = client.delete(
+        f"/api/groups/{TEST_GROUP_ID}/members/{TEST_USER_ID}",
+        headers=other_auth_headers,
+    )
+    assert response.status_code == 403
+    assert response.get_json()["error"]["code"] == "forbidden"
+
+    store = seeded_app.extensions["group_store"]
+    assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is not None
+
+
+def test_organizer_cannot_leave_own_group_as_last_member(
+    seeded_app, client, auth_headers, other_token
+) -> None:
+    # Remove the other member first so the organizer is the last member.
+    client.delete(
+        f"/api/groups/{TEST_GROUP_ID}/members/{OTHER_USER_ID}",
+        headers=auth_headers,
+    )
+
+    # The organizer cannot leave their own group, even as the last member.
+    response = client.delete(
+        f"/api/groups/{TEST_GROUP_ID}/members/{TEST_USER_ID}",
+        headers=auth_headers,
+    )
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "conflict"
+
+    store = seeded_app.extensions["group_store"]
+    assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is not None
+
+
+def test_organizer_cannot_leave_own_group_when_not_last(
+    seeded_app, client, auth_headers
+) -> None:
+    # The organizer cannot leave their own group, even when not the last member.
+    response = client.delete(
+        f"/api/groups/{TEST_GROUP_ID}/members/{TEST_USER_ID}",
+        headers=auth_headers,
+    )
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "conflict"
+
+    store = seeded_app.extensions["group_store"]
+    assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is not None
+    remaining = store.list_active_memberships(TEST_GROUP_ID)
+    assert len(remaining) == 2
+
+
+def test_remove_nonexistent_member_returns_404(seeded_app, client, auth_headers) -> None:
+    response = client.delete(
+        "/api/groups/grp_test/members/usr_does_not_exist",
+        headers=auth_headers,
+    )
+    assert response.status_code == 404
+    assert response.get_json()["error"]["code"] == "not_found"
+
+
+def test_remove_member_requires_authentication(client: FlaskClient) -> None:
+    response = client.delete(f"/api/groups/{TEST_GROUP_ID}/members/{OTHER_USER_ID}")
+    assert response.status_code == 401
+    assert response.get_json()["error"]["code"] == "unauthorized"

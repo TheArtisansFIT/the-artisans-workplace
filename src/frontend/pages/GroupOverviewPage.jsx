@@ -5,6 +5,7 @@ import Badge from '../components/ui/Badge.jsx'
 import Button from '../components/ui/Button.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import PageHeader from '../components/ui/PageHeader.jsx'
+import Notice from '../components/ui/Notice.jsx'
 import DebtsTab from '../components/groups/DebtsTab.jsx'
 import ExpensesTab from '../components/groups/ExpensesTab.jsx'
 import MembersTab from '../components/groups/MembersTab.jsx'
@@ -20,8 +21,8 @@ export default function GroupOverviewPage() {
   const { groupId } = useParams()
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const { groups, expenses, debts, currentUserId } = useData()
-  const group = groups.find((item) => item.id === groupId)
+  const { getGroup, expenses, debts, currentUserId, apiGroupIds, apiGroups, refreshApiGroups } = useData()
+  const group = getGroup(groupId)
 
   if (!group) {
     return (
@@ -46,6 +47,16 @@ export default function GroupOverviewPage() {
             </Button>
           }
         />
+      </div>
+    )
+  }
+
+  const apiState = apiGroups[groupId]
+  if (apiGroupIds.has(groupId) && !apiState?.memberIds) {
+    return (
+      <div className="page-container">
+        <Notice tone={apiState?.error ? 'error' : 'info'}>{apiState?.error ?? 'Loading group data…'}</Notice>
+        {apiState?.error && <Button onClick={refreshApiGroups}>Try again</Button>}
       </div>
     )
   }
@@ -80,6 +91,9 @@ export default function GroupOverviewPage() {
   const tabParam = searchParams.get('tab')
   const isExpensePath = location.pathname.includes('/expenses')
   const isDebtPath = location.pathname.includes('/debts')
+  const pendingReviewCount = debts.filter(
+    (debt) => debt.groupId === groupId && debt.to === currentUserId && debt.status === 'pending',
+  ).length
   const activeTab = isDebtPath
     ? 'debts'
     : isExpensePath
@@ -144,10 +158,16 @@ export default function GroupOverviewPage() {
             aria-current={activeTab === tab.id ? 'page' : undefined}
           >
             {tab.label}
+            {tab.id === 'debts' && pendingReviewCount > 0 && (
+              <Badge tone="pending" style={{ marginLeft: 8 }}>
+                {pendingReviewCount}
+              </Badge>
+            )}
           </Link>
         ))}
       </nav>
 
+      {apiState?.error && <Notice tone="error">{apiState.error} <Button onClick={refreshApiGroups}>Try again</Button></Notice>}
       {activeTab === 'expenses' && (
         <ExpensesTab
           group={group}

@@ -9,14 +9,10 @@ from typing import Any
 from flask import Blueprint, current_app, g, jsonify, request
 
 from .auth import login_required
+from .access_control import get_group_store, require_group, require_member, require_role
 from .errors import ApiError, validation_error
-from .store import GroupStore
 
 groups_bp = Blueprint("groups", __name__, url_prefix="/api/groups")
-
-
-def get_group_store() -> GroupStore:
-    return current_app.extensions["group_store"]
 
 
 def _json_object() -> dict[str, Any]:
@@ -46,37 +42,6 @@ def _invitation_expires_at(invitation: dict[str, Any]) -> datetime:
 
 def _is_expired(invitation: dict[str, Any]) -> bool:
     return datetime.now(timezone.utc) >= _invitation_expires_at(invitation)
-
-
-def _require_group(group_id: str) -> dict[str, Any]:
-    group = get_group_store().find_group(group_id)
-    if group is None:
-        raise ApiError(404, "Group not found.", "not_found")
-    return group
-
-
-def _require_active_membership(
-    group_id: str, user_id: str
-) -> dict[str, Any]:
-    membership = get_group_store().find_membership(group_id, user_id)
-    if membership is None or membership["status"] != "Active":
-        raise ApiError(
-            403,
-            "You are not an active member of this group.",
-            "forbidden",
-        )
-    return membership
-
-
-def _require_organizer(group_id: str, user_id: str) -> dict[str, Any]:
-    membership = _require_active_membership(group_id, user_id)
-    if membership["role"] != "Organizer":
-        raise ApiError(
-            403,
-            "Only the group organizer can do this.",
-            "forbidden",
-        )
-    return membership
 
 
 def _group_summary(group: dict[str, Any], member_count: int) -> dict[str, Any]:
@@ -171,8 +136,8 @@ def create_group():
 @groups_bp.get("/<group_id>/invitation")
 @login_required
 def get_group_invitation(group_id: str):
-    group = _require_group(group_id)
-    _require_organizer(group["id"], g.current_user["id"])
+    group = require_group(group_id)
+    require_role(group["id"], g.current_user["id"], "Organizer", message="Only the group organizer can do this.")
 
     invitation = get_group_store().find_invitation_for_group(group["id"])
     if invitation is None:
@@ -196,8 +161,8 @@ def get_group_invitation(group_id: str):
 @groups_bp.get("/<group_id>/members")
 @login_required
 def get_group_members(group_id: str):
-    group = _require_group(group_id)
-    _require_active_membership(group["id"], g.current_user["id"])
+    group = require_group(group_id)
+    require_member(group["id"], g.current_user["id"])
 
     user_store = current_app.extensions["user_store"]
     members = []
@@ -216,3 +181,84 @@ def get_group_members(group_id: str):
         )
 
     return jsonify(members=members)
+
+
+@groups_bp.delete("/<group_id>/members/<user_id>")
+@login_required
+def remove_group_member(group_id: str, user_id: str):
+    """Remove a member from a group (UC-06 / FR-13).
+
+    A member may leave themselves unless they still owe money in the group
+    or have a pending repayment confirmation. Money owed TO the leaving
+    member does not block leaving (they simply give up that claim), and the
+    last member may leave too — the group then has no active members. Only
+    the organizer may remove another member, and not while that member
+    still has unsettled debts.
+    """
+    actor = g.current_user["id"]
+    group = require_group(group_id)
+    require_member(group_id, actor)
+
+    membership = get_group_store().find_membership(group_id, user_id)
+    if membership is None:
+        raise ApiError(404, "Member not found.", "not_found")
+
+    active_count = len(get_group_store().list_active_memberships(group_id))
+
+    # The organizer cannot leave their own group under any circumstances.
+    if user_id == actor and membership["role"] == "Organizer":
+        raise ApiError(
+            409,
+            "The group organizer cannot leave their own group.",
+            "conflict",
+        )
+    # A member may leave themselves unless they still owe money in the group
+    # or have a pending repayment confirmation.
+    if user_id == actor:
+        debts = current_app.extensions["expense_store"].list_debts_for_member(group_id, user_id)
+        if any(debt["debtorId"] == user_id and debt["status"] == "pending" for debt in debts):
+            raise ApiError(
+                409,
+                "You cannot leave the group while you have pending repayment confirmations.",
+                "conflict",
+            )
+        if any(debt["debtorId"] == user_id and debt["status"] != "paid" for debt in debts):
+            raise ApiError(
+                409,
+                "You cannot leave the group while you have unsettled debts.",
+                "conflict",
+            )
+        get_group_store().remove_membership(group_id, user_id, status="Left")
+        return jsonify(status="ok"), 200
+
+    # Only the organizer can remove other members.
+    require_role(
+        group_id,
+        actor,
+        "Organizer",
+        message="Only the group organizer can remove members.",
+    )
+    # The organizer cannot be removed.
+    if membership["role"] == "Organizer":
+        raise ApiError(403, "The group organizer cannot be removed.", "forbidden")
+    # The last member cannot be removed.
+    if active_count <= 1:
+        raise ApiError(409, "The last member cannot be removed.", "conflict")
+    # A member who still has unsettled debts cannot be removed, or the
+    # money they owe (or are owed) would lose its owner in the group.
+    target_debts = current_app.extensions["expense_store"].list_debts_for_member(group_id, user_id)
+    if any(debt["debtorId"] == user_id and debt["status"] == "pending" for debt in target_debts):
+        raise ApiError(
+            409,
+            "Cannot remove a member while they have pending repayment confirmations.",
+            "conflict",
+        )
+    if any(debt["status"] != "paid" for debt in target_debts):
+        raise ApiError(
+            409,
+            "Cannot remove a member who still has unsettled debts.",
+            "conflict",
+        )
+
+    get_group_store().remove_membership(group_id, user_id, status="Removed")
+    return jsonify(status="ok"), 200

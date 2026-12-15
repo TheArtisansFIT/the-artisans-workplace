@@ -8,6 +8,15 @@ from typing import Any
 from flask import Blueprint, g, jsonify, request
 
 from .auth import get_store, login_required, public_user
+
+
+def _profile_user(user):
+    return {
+        **public_user(user),
+        "bankName": user.get("bankName"),
+        "accountNumber": user.get("accountNumber"),
+        "accountHolder": user.get("accountHolder"),
+    }
 from .errors import ApiError, validation_error
 
 users_bp = Blueprint("users", __name__, url_prefix="/api/users")
@@ -28,7 +37,7 @@ def _text(data: dict[str, Any], key: str) -> str:
 @users_bp.get("/me")
 @login_required
 def get_me():
-    return jsonify(user=public_user(g.current_user))
+    return jsonify(user=_profile_user(g.current_user))
 
 
 @users_bp.route("/me/bank-details", methods=["PUT", "PATCH"])
@@ -71,7 +80,7 @@ def save_bank_details():
     if user is None:
         raise ApiError(404, "Account not found.", "not_found")
 
-    return jsonify(user=public_user(user))
+    return jsonify(user=_profile_user(user))
 
 
 @users_bp.delete("/me/bank-details")
@@ -88,4 +97,4 @@ def remove_bank_details():
     if user is None:
         raise ApiError(404, "Account not found.", "not_found")
 
-    return jsonify(user=public_user(user))
+    return jsonify(user=_profile_user(user))

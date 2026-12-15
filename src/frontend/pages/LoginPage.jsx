@@ -8,6 +8,9 @@ import PasswordInput from '../components/ui/PasswordInput.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+// Demo credential prefill is only meant for local development/staging.
+// Disable it in production by setting VITE_DEMO_CREDENTIALS=false.
+const SHOW_DEMO_CREDENTIALS = import.meta.env.VITE_DEMO_CREDENTIALS !== 'false'
 
 function getRedirect(searchParams) {
   const redirect = searchParams.get('redirect')
@@ -21,8 +24,8 @@ export default function LoginPage() {
   const [searchParams] = useSearchParams()
   const redirectTo = getRedirect(searchParams)
   const [values, setValues] = useState({
-    identifier: 'minh.le@example.com',
-    password: 'password123',
+    identifier: SHOW_DEMO_CREDENTIALS ? 'minh.le@example.com' : '',
+    password: SHOW_DEMO_CREDENTIALS ? 'password123' : '',
     remember: true,
   })
   const [errors, setErrors] = useState({})
@@ -49,7 +52,7 @@ export default function LoginPage() {
     }
     if (!values.password) {
       nextErrors.password = 'Enter your password.'
-    } else if (values.password.length < 6) {
+    } else if (characterCount(values.password) < 6) {
       nextErrors.password = 'Password must be at least 6 characters.'
     }
     return nextErrors
@@ -185,12 +188,15 @@ export default function LoginPage() {
         </Button>
       </form>
 
-      <p className="auth-card__demo">
-        Demo account: minh.le@example.com / password123
-      </p>
+      {SHOW_DEMO_CREDENTIALS && (
+        <p className="auth-card__demo">
+          Demo account: minh.le@example.com / password123
+        </p>
+      )}
       <p className="auth-card__foot">
         Signed-in users can create and join private groups. Your group information stays private to its members.
       </p>
     </AuthLayout>
   )
 }
+import { characterCount } from '../utils/inputValidation.js'

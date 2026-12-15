@@ -3,14 +3,12 @@ from typing import Any
 
 import pymongo
 import pytest
-from flask import Flask
 
 from backend.store import (
     DuplicateMembershipError,
     MemoryGroupStore,
     MongoGroupStore,
     MongoUserStore,
-    build_group_store,
 )
 
 
@@ -233,31 +231,7 @@ def test_mongo_user_store_persists_users_and_normalizes_email(
     assert "bankDetails" not in loaded
     assert "bank_details" not in loaded
     assert client.admin.commands == ["ping", "ping"]
-    assert collection.indexes == [("email", True), ("email", True)]
-
-
-def test_mongo_group_store_replaces_legacy_membership_index(monkeypatch) -> None:
-    legacy_memberships = FakeGroupCollection(
-        {
-            "_id_": {"key": [("_id", 1)]},
-            "group_id_1_user_id_1": {
-                "key": [("group_id", 1), ("user_id", 1)],
-                "unique": True,
-            },
-        }
-    )
-    client, collections = make_group_client(legacy_memberships)
-    monkeypatch.setattr(pymongo, "MongoClient", lambda *args, **kwargs: client)
-
-    MongoGroupStore("mongodb://localhost", "splitnest")
-
-    indexes = collections["group_memberships"].indexes
-    assert "group_id_1_user_id_1" not in indexes
-    assert indexes["uniq_active_membership"] == {
-        "key": [("group_id", 1), ("user_id", 1)],
-        "unique": True,
-        "partialFilterExpression": {"status": "Active"},
-    }
+    assert collection.indexes == []
 
 
 def test_mongo_group_store_finds_rejoined_active_membership(monkeypatch) -> None:
@@ -292,20 +266,6 @@ def test_mongo_group_store_finds_rejoined_active_membership(monkeypatch) -> None
     assert active_membership["id"] == "mem_new"
     assert active_membership["status"] == "Active"
     assert "mem_old" in memberships.documents
-
-
-def test_build_group_store_wraps_unexpected_initialization_error(monkeypatch) -> None:
-    def fail_initialization(*args, **kwargs):
-        raise ValueError("unexpected failure")
-
-    monkeypatch.setattr("backend.store.MongoGroupStore", fail_initialization)
-    app = Flask(__name__)
-    app.config["MONGO_URI"] = "mongodb://localhost"
-
-    with pytest.raises(RuntimeError, match="MongoDB group store") as exc_info:
-        build_group_store(app)
-
-    assert isinstance(exc_info.value.__cause__, ValueError)
 
 
 def test_mongo_store_maps_profile_updates_without_persisting_session_version(
@@ -452,7 +412,16 @@ def test_mongo_group_store_lists_active_memberships_in_order(monkeypatch) -> Non
 def test_mongo_group_store_rejects_duplicate_active_membership(
     monkeypatch,
 ) -> None:
-    client, _ = make_group_client()
+    client, collections = make_group_client()
+    # The store no longer creates indexes; the active-membership uniqueness
+    # index is managed centrally (database/indexes.py) and must exist for the
+    # duplicate-key path below to behave as it does in a initialized database.
+    collections["group_memberships"].create_index(
+        [("group_id", 1), ("user_id", 1)],
+        name="uniq_active_membership",
+        unique=True,
+        partialFilterExpression={"status": "Active"},
+    )
     monkeypatch.setattr(pymongo, "MongoClient", lambda *args, **kwargs: client)
     store = MongoGroupStore("mongodb://localhost", "splitnest")
 

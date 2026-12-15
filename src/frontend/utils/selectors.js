@@ -1,3 +1,5 @@
+import { splitEqually } from './split.js'
+
 export function groupExpenses(expenses, groupId) {
   return expenses
     .filter((expense) => expense.groupId === groupId)
@@ -28,11 +30,15 @@ export function visibleDebts(debts, groupId, userId) {
 }
 
 export function userShare(expense, userId) {
+  if (Array.isArray(expense.shares)) {
+    return expense.shares.find((share) => share.participantId === userId)?.amount ?? 0
+  }
   if (!expense.participantIds.includes(userId)) return 0
-  const base = Math.floor(expense.amount / expense.participantIds.length)
-  const remainder = expense.amount % expense.participantIds.length
-  const index = expense.participantIds.indexOf(userId)
-  return base + (index < remainder ? 1 : 0)
+  const obligation = expense.obligations?.find((item) => item.debtorId === userId)
+  if (userId === expense.paidBy && Array.isArray(expense.obligations)) {
+    return expense.amount - expense.obligations.reduce((sum, item) => sum + item.amount, 0)
+  }
+  return obligation?.amount ?? splitEqually(expense.amount, expense.participantIds)[userId] ?? 0
 }
 
 export function debtStatusMeta(status) {
