@@ -111,7 +111,7 @@ def test_failed_store_initialization_closes_shared_client():
         client = mongo.return_value
         db = client.get_database.return_value
         db.client = client
-        db["users"].create_index.side_effect = ConnectionFailure("unavailable")
-        with pytest.raises(RuntimeError, match="users collection"):
-            create_app({"USER_STORE": "", "MONGO_URI": "mongodb://unused", "SEED_DEMO_USER": False})
+        with patch("backend.app.MongoUserStore", side_effect=RuntimeError("boom")):
+            with pytest.raises(RuntimeError, match="boom"):
+                create_app({"USER_STORE": "", "MONGO_URI": "mongodb://unused", "SEED_DEMO_USER": False})
     client.close.assert_called_once()

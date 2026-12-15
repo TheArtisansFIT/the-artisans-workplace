@@ -9,6 +9,7 @@ import {
   joinApiInvitation,
   listInitialGroups,
   removeMember,
+  removeMemberFromApi,
 } from '../services/groupService.js'
 import { buildProfile } from '../services/profileService.js'
 import {
@@ -115,6 +116,24 @@ export function DataProvider({ children }) {
     }
   }, [user?.id, apiGroupIds, refreshVersion, setApiGroupData])
 
+  // Keep API debts fresh so a repayment report submitted by another member
+  // appears (pending panel + badge) without a manual reload.
+  useEffect(() => {
+    if (!user?.id || apiGroupIds.size === 0) return undefined
+    const refresh = () => refreshApiGroups()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    const timer = window.setInterval(refresh, 15000)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [user?.id, apiGroupIds, refreshApiGroups])
+
   const getGroup = useCallback(
     (groupId) => {
       const group = findGroup(groups, groupId)
@@ -138,11 +157,25 @@ export function DataProvider({ children }) {
     [],
   )
 
+  // Add a group that already exists on the backend (for example after joining
+  // through an invitation link) so the group workspace opens and its expenses
+  // are fetched from the API like any other API-backed group.
+  const addGroup = useCallback(
+    (group) => {
+      setGroups((current) => [...current, group])
+    },
+    [],
+  )
+
   const addExpense = useCallback(
     async (groupId, values) => {
       const isApiGroup = apiGroupIds.has(groupId)
       if (isApiGroup) {
         const expense = await saveExpense(groupId, values)
+        setApiGroupData(currentUserId, groupId, (current) => ({
+          ...current,
+          expenses: [...(current.expenses ?? []), expense],
+        }))
         refreshApiGroups()
         return expense
       }
@@ -152,7 +185,7 @@ export function DataProvider({ children }) {
       setDebts((current) => [...debtsFromExpense(expense), ...current])
       return expense
     },
-    [apiGroupIds, currentUserId, refreshApiGroups],
+    [apiGroupIds, currentUserId, refreshApiGroups, setApiGroupData],
   )
 
   const updateExpense = useCallback(
@@ -162,20 +195,26 @@ export function DataProvider({ children }) {
 
       const isApiGroup = apiGroupIds.has(existing.groupId)
       if (isApiGroup) {
-        await saveExpenseChanges(existing.groupId, expenseId, values)
+        const updated = await saveExpenseChanges(existing.groupId, expenseId, values)
+        setApiGroupData(currentUserId, existing.groupId, (current) => ({
+          ...current,
+          expenses: (current.expenses ?? []).map((e) =>
+            e.id === expenseId ? updated : e,
+          ),
+        }))
         refreshApiGroups()
-      } else {
-        const updated = applyUpdate(existing, values)
-        setExpenses((current) =>
-          current.map((expense) => (expense.id === expenseId ? updated : expense)),
-        )
-        setDebts((current) => [
-          ...debtsFromExpense(updated),
-          ...current.filter((debt) => debt.expenseId !== expenseId),
-        ])
+        return
       }
+      const updated = applyUpdate(existing, values)
+      setExpenses((current) =>
+        current.map((expense) => (expense.id === expenseId ? updated : expense)),
+      )
+      setDebts((current) => [
+        ...debtsFromExpense(updated),
+        ...current.filter((debt) => debt.expenseId !== expenseId),
+      ])
     },
-    [expenses, apiGroupIds, refreshApiGroups],
+    [expenses, apiGroupIds, refreshApiGroups, setApiGroupData],
   )
 
   const deleteExpense = useCallback(async (expenseId) => {
@@ -185,12 +224,16 @@ export function DataProvider({ children }) {
     const isApiGroup = apiGroupIds.has(existing.groupId)
     if (isApiGroup) {
       await deleteExpenseFromApi(existing.groupId, expenseId)
+      setApiGroupData(currentUserId, existing.groupId, (current) => ({
+        ...current,
+        expenses: (current.expenses ?? []).filter((e) => e.id !== expenseId),
+      }))
       refreshApiGroups()
       return
     }
     setExpenses((current) => current.filter((expense) => expense.id !== expenseId))
     setDebts((current) => current.filter((debt) => debt.expenseId !== expenseId))
-  }, [expenses, apiGroupIds, refreshApiGroups])
+  }, [expenses, apiGroupIds, refreshApiGroups, setApiGroupData])
 
   const applyRepayment = useCallback(async (debt, operation) => {
     try {
@@ -239,7 +282,7 @@ export function DataProvider({ children }) {
   const rejectRepayment = useCallback(async (debtId, reason) => {
     const debt = debts.find((item) => item.id === debtId)
     if (!debt) return
-    if (apiGroupIds.has(debt.groupId)) return applyRepayment(debt, () => decideRepayment(debt, 'reject'))
+    if (apiGroupIds.has(debt.groupId)) return applyRepayment(debt, () => decideRepayment(debt, 'reject', { reason }))
     setDebts((current) =>
       current.map((debt) =>
         debt.id === debtId ? rejectDebtRepayment(debt, reason) : debt,
@@ -272,14 +315,30 @@ export function DataProvider({ children }) {
   }, [])
 
   const removeMemberFromGroup = useCallback(
-    (groupId, memberId) => {
+    async (groupId, memberId) => {
+      if (apiGroupIds.has(groupId)) {
+        await removeMemberFromApi(groupId, memberId)
+        if (memberId === currentUserId) {
+          setGroups((current) => current.filter((group) => group.id !== groupId))
+          setApiData((current) => {
+            const userGroups = current[currentUserId]
+            if (!userGroups || !(groupId in userGroups)) return current
+            const nextUserGroups = { ...userGroups }
+            delete nextUserGroups[groupId]
+            return { ...current, [currentUserId]: nextUserGroups }
+          })
+        } else {
+          refreshApiGroups()
+        }
+        return
+      }
       setGroups((current) =>
         current.map((group) =>
           group.id === groupId ? removeMember(group, memberId) : group,
         ),
       )
     },
-    [],
+    [apiGroupIds, currentUserId, refreshApiGroups],
   )
 
   const value = useMemo(
@@ -292,6 +351,7 @@ export function DataProvider({ children }) {
       getGroup,
       getGroupMembers,
       createGroup,
+      addGroup,
       addExpense,
       updateExpense,
       deleteExpense,
@@ -314,6 +374,7 @@ export function DataProvider({ children }) {
       getGroup,
       getGroupMembers,
       createGroup,
+      addGroup,
       addExpense,
       updateExpense,
       deleteExpense,

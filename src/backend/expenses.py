@@ -97,6 +97,13 @@ def _validate_expense_input(
             fields["date"] = "Choose a date."
     elif not DATE_PATTERN.match(date):
         fields["date"] = "Use a valid date (YYYY-MM-DD)."
+    else:
+        # FR-19: the date must be a real calendar date, not just a pattern
+        # match (for example 2026-13-99 must be rejected).
+        try:
+            datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            fields["date"] = "Use a real calendar date (YYYY-MM-DD)."
 
     paid_by = _text(data, "paidBy")
     if partial and "paidBy" not in data:

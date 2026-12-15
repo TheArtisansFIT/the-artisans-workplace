@@ -254,6 +254,10 @@ repayment_reports_validator = {
             "bsonType": "string",
             "maxLength": 20,
             "enum": ["Pending", "Confirmed", "Rejected"]
+        },
+        "rejection_reason": {
+            "bsonType": "string",
+            "maxLength": 200
         }
     }
 }
