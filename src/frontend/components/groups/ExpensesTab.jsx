@@ -19,6 +19,8 @@ export default function ExpensesTab({ group, expenses, debts, currentUserId, mem
   const yourShare = list.reduce((sum, expense) => sum + userShare(expense, currentUserId), 0)
   const balance = personalBalance(debts, group.id, currentUserId)
   const unpaidExpenses = list.filter((expense) => !expense.locked).length
+  const memberById = (memberId) =>
+    group?.members?.find(({ id }) => id === memberId) ?? getMember(memberId, currentMember)
 
   return (
     <>
@@ -83,7 +85,7 @@ export default function ExpensesTab({ group, expenses, debts, currentUserId, mem
                           <div className="person">
                             <Avatar member={payer} size="sm" />
                             <span style={{ fontSize: 12 }}>
-                              {expense.paidBy === currentUserId ? 'You' : payer?.name ?? expense.paidBy}
+                              {expense.paidBy === currentUserId ? 'You' : memberById(expense.paidBy).name}
                             </span>
                           </div>
                         </td>
