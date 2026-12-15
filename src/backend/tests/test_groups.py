@@ -178,7 +178,7 @@ def test_non_organizer_cannot_remove_another_member(
     assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is not None
 
 
-def test_organizer_cannot_remove_themselves_as_last_member(
+def test_organizer_cannot_leave_own_group_as_last_member(
     seeded_app, client, auth_headers, other_token
 ) -> None:
     # Remove the other member first so the organizer is the last member.
@@ -187,6 +187,7 @@ def test_organizer_cannot_remove_themselves_as_last_member(
         headers=auth_headers,
     )
 
+    # The organizer cannot leave their own group, even as the last member.
     response = client.delete(
         f"/api/groups/{TEST_GROUP_ID}/members/{TEST_USER_ID}",
         headers=auth_headers,
@@ -198,21 +199,21 @@ def test_organizer_cannot_remove_themselves_as_last_member(
     assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is not None
 
 
-def test_organizer_can_leave_themselves_when_not_last(
+def test_organizer_cannot_leave_own_group_when_not_last(
     seeded_app, client, auth_headers
 ) -> None:
-    # The organizer may leave themselves as long as they are not the last member.
+    # The organizer cannot leave their own group, even when not the last member.
     response = client.delete(
         f"/api/groups/{TEST_GROUP_ID}/members/{TEST_USER_ID}",
         headers=auth_headers,
     )
-    assert response.status_code == 200
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "conflict"
 
     store = seeded_app.extensions["group_store"]
-    assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is None
+    assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is not None
     remaining = store.list_active_memberships(TEST_GROUP_ID)
-    assert len(remaining) == 1
-    assert remaining[0]["userId"] == OTHER_USER_ID
+    assert len(remaining) == 2
 
 
 def test_remove_nonexistent_member_returns_404(seeded_app, client, auth_headers) -> None:

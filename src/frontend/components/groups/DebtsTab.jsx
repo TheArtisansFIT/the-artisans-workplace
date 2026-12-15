@@ -110,7 +110,9 @@ export default function DebtsTab({ group, expenses, debts, currentUserId }) {
           <div style={{ display: 'grid', gap: 12 }}>
             {pendingReviews.map((debt) => {
               const expense = expenses.find((item) => item.id === debt.expenseId)
-              const from = group.members?.find(({ id }) => id === debt.from) ?? getMember(debt.from)
+              const from =
+                group.members?.find(({ id }) => id === debt.from) ??
+                getMember(debt.from, debt.debtorName ? { id: debt.debtorId, name: debt.debtorName } : undefined)
               const base = `/groups/${group.id}/debts/${debt.id}`
 
               return (
@@ -198,8 +200,12 @@ export default function DebtsTab({ group, expenses, debts, currentUserId }) {
                 <tbody>
                   {list.map((debt) => {
                     const expense = expenses.find((item) => item.id === debt.expenseId)
-                    const from = group.members?.find(({ id }) => id === debt.from) ?? getMember(debt.from)
-                    const to = group.members?.find(({ id }) => id === debt.to) ?? getMember(debt.to)
+                    const from =
+                      group.members?.find(({ id }) => id === debt.from) ??
+                      getMember(debt.from, debt.debtorName ? { id: debt.debtorId, name: debt.debtorName } : undefined)
+                    const to =
+                      group.members?.find(({ id }) => id === debt.to) ??
+                      getMember(debt.to, debt.creditorName ? { id: debt.creditorId, name: debt.creditorName } : undefined)
                     const meta = debtStatusMeta(debt.status)
                     const action = actionForDebt(debt, group, currentUserId)
                     const youAreDebtor = debt.from === currentUserId

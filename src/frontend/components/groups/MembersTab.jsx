@@ -31,11 +31,19 @@ export default function MembersTab({ group, expenses, currentUserId }) {
   const userGroupDebts = debts.filter(
     (debt) => debt.groupId === group.id && (debt.from === currentUserId || debt.to === currentUserId),
   )
-  const hasPendingDebts = userGroupDebts.some((debt) => debt.status === 'pending')
-  const hasUnsettledDebts = userGroupDebts.some((debt) => debt.status !== 'settled')
-  const isLastMember = groupMembers.length <= 1
-  const leaveBlocker = isLastMember
-    ? 'You are the last active member of this group, so you cannot leave.'
+  // Only pending debts the current user still owes block leaving; a pending
+  // repayment reported to them (they are the creditor) does not trap them.
+  const hasPendingDebts = userGroupDebts.some(
+    (debt) => debt.from === currentUserId && debt.status === 'pending',
+  )
+  // Only debts the current user still owes block leaving; money owed TO
+  // them (e.g. the organizer waiting for members to pay back) does not.
+  const hasUnsettledDebts = userGroupDebts.some(
+    (debt) => debt.from === currentUserId && debt.status !== 'settled',
+  )
+  // The organizer cannot leave their own group under any circumstances.
+  const leaveBlocker = isOrganizer
+    ? 'The group organizer cannot leave their own group.'
     : hasPendingDebts
       ? 'You cannot leave the group while you have pending repayment confirmations.'
       : hasUnsettledDebts
@@ -97,11 +105,20 @@ export default function MembersTab({ group, expenses, currentUserId }) {
     }
   }
 
+  const memberHasUnsettledDebts = (memberId) =>
+    debts.some(
+      (debt) =>
+        debt.groupId === group.id &&
+        (debt.from === memberId || debt.to === memberId) &&
+        debt.status !== 'settled',
+    )
+
   const canRemove = (memberId) => {
     if (memberId === currentUserId) return !leaveBlocker
     if (!isOrganizer) return false
     if (memberId === group.organizerId) return false
     if (groupMembers.length <= 1) return false
+    if (memberHasUnsettledDebts(memberId)) return false
     return true
   }
 
@@ -165,6 +182,11 @@ export default function MembersTab({ group, expenses, currentUserId }) {
                           disabled={!canRemove(member.id) || removing === member.id}
                           loading={removing === member.id}
                           icon={Trash2}
+                          title={
+                            memberHasUnsettledDebts(member.id)
+                              ? 'Settle this member’s debts before removing them'
+                              : undefined
+                          }
                         >
                           Remove
                         </Button>
@@ -192,7 +214,7 @@ export default function MembersTab({ group, expenses, currentUserId }) {
             </div>
             <div className="summary-row">
               <span>Created by</span>
-              <strong>{getMember(group.organizerId)?.name ?? group.organizerId}</strong>
+              <strong>{groupMembers.find((member) => member.id === group.organizerId)?.name ?? getMember(group.organizerId)?.name ?? group.organizerId}</strong>
             </div>
             <div className="summary-row">
               <span>Created on</span>

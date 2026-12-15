@@ -188,8 +188,12 @@ def get_group_members(group_id: str):
 def remove_group_member(group_id: str, user_id: str):
     """Remove a member from a group (UC-06 / FR-13).
 
-    A member may always leave themselves. Only the organizer may remove
-    another member, and the organizer or the last member cannot be removed.
+    A member may leave themselves unless they still owe money in the group
+    or have a pending repayment confirmation. Money owed TO the leaving
+    member does not block leaving (they simply give up that claim), and the
+    last member may leave too — the group then has no active members. Only
+    the organizer may remove another member, and not while that member
+    still has unsettled debts.
     """
     actor = g.current_user["id"]
     group = require_group(group_id)
@@ -201,18 +205,24 @@ def remove_group_member(group_id: str, user_id: str):
 
     active_count = len(get_group_store().list_active_memberships(group_id))
 
-    # A member may leave themselves if they are not the last member and have no unsettled debts.
+    # The organizer cannot leave their own group under any circumstances.
+    if user_id == actor and membership["role"] == "Organizer":
+        raise ApiError(
+            409,
+            "The group organizer cannot leave their own group.",
+            "conflict",
+        )
+    # A member may leave themselves unless they still owe money in the group
+    # or have a pending repayment confirmation.
     if user_id == actor:
-        if active_count <= 1:
-            raise ApiError(409, "The last member cannot leave the group.", "conflict")
         debts = current_app.extensions["expense_store"].list_debts_for_member(group_id, user_id)
-        if any(debt["status"] == "pending" for debt in debts):
+        if any(debt["debtorId"] == user_id and debt["status"] == "pending" for debt in debts):
             raise ApiError(
                 409,
                 "You cannot leave the group while you have pending repayment confirmations.",
                 "conflict",
             )
-        if any(debt["status"] != "paid" for debt in debts):
+        if any(debt["debtorId"] == user_id and debt["status"] != "paid" for debt in debts):
             raise ApiError(
                 409,
                 "You cannot leave the group while you have unsettled debts.",
@@ -234,6 +244,21 @@ def remove_group_member(group_id: str, user_id: str):
     # The last member cannot be removed.
     if active_count <= 1:
         raise ApiError(409, "The last member cannot be removed.", "conflict")
+    # A member who still has unsettled debts cannot be removed, or the
+    # money they owe (or are owed) would lose its owner in the group.
+    target_debts = current_app.extensions["expense_store"].list_debts_for_member(group_id, user_id)
+    if any(debt["debtorId"] == user_id and debt["status"] == "pending" for debt in target_debts):
+        raise ApiError(
+            409,
+            "Cannot remove a member while they have pending repayment confirmations.",
+            "conflict",
+        )
+    if any(debt["status"] != "paid" for debt in target_debts):
+        raise ApiError(
+            409,
+            "Cannot remove a member who still has unsettled debts.",
+            "conflict",
+        )
 
     get_group_store().remove_membership(group_id, user_id, status="Removed")
     return jsonify(status="ok"), 200

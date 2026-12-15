@@ -1157,6 +1157,7 @@ def test_uc12_view_debts_happy_path(app, client):
         assert set(debt) == {
             "id", "groupId", "expenseId", "debtorId", "creditorId",
             "amount", "status", "createdAt", "latestReport",
+            "debtorName", "creditorName",
         }
         assert debt["latestReport"] is None
 
@@ -1556,13 +1557,14 @@ def test_uc15_leave_group_happy_path(app, client):
     assert remaining[0]["userId"] == owner["user"]["id"]
 
 
-def test_uc15_last_member_cannot_leave(app, client):
+def test_uc15_organizer_cannot_leave_as_last_member(app, client):
     owner, member, group = seed_two_member_group(app, client)
     client.delete(
         f"/api/groups/{group['id']}/members/{member['user']['id']}",
         headers=auth_header(member["token"]),
     )
 
+    # The organizer cannot leave their own group, even as the last member.
     response = client.delete(
         f"/api/groups/{group['id']}/members/{owner['user']['id']}",
         headers=auth_header(owner["token"]),
@@ -1632,27 +1634,27 @@ def test_uc16_non_organizer_cannot_remove(app, client):
                                             owner["user"]["id"]) is not None
 
 
-def test_uc16_organizer_self_removal_is_leave(app, client):
+def test_uc16_organizer_cannot_leave_own_group(app, client):
     owner, member, group = seed_two_member_group(app, client)
 
-    # The organizer removing themselves is treated as leaving the group,
-    # which is allowed when they are not the last member.
+    # The organizer cannot leave their own group under any circumstances.
     response = client.delete(
         f"/api/groups/{group['id']}/members/{owner['user']['id']}",
         headers=auth_header(owner["token"]),
     )
-    assert response.status_code == 200
+    assert response.status_code == 409
     assert group_store(app).find_membership(group["id"],
-                                            owner["user"]["id"]) is None
+                                            owner["user"]["id"]) is not None
 
 
-def test_uc16_cannot_remove_last_member(app, client):
+def test_uc16_organizer_cannot_leave_as_last_member(app, client):
     owner, member, group = seed_two_member_group(app, client)
     client.delete(
         f"/api/groups/{group['id']}/members/{member['user']['id']}",
         headers=auth_header(owner["token"]),
     )
 
+    # The organizer cannot leave their own group, even as the last member.
     response = client.delete(
         f"/api/groups/{group['id']}/members/{owner['user']['id']}",
         headers=auth_header(owner["token"]),

@@ -127,8 +127,12 @@ export default function DebtModal() {
 
   const expense = expenses.find((item) => item.id === debt.expenseId)
   const group = getGroup(groupId)
-  const debtor = group?.members?.find(({ id }) => id === debt.from) ?? getMember(debt.from)
-  const receiver = group?.members?.find(({ id }) => id === debt.to) ?? getMember(debt.to)
+  const debtor =
+    group?.members?.find(({ id }) => id === debt.from) ??
+    getMember(debt.from, debt.debtorName ? { id: debt.debtorId, name: debt.debtorName } : undefined)
+  const receiver =
+    group?.members?.find(({ id }) => id === debt.to) ??
+    getMember(debt.to, debt.creditorName ? { id: debt.creditorId, name: debt.creditorName } : undefined)
   const isDebtor = debt.from === currentUserId
   const isReceiver = debt.to === currentUserId
   const meta = debtStatusMeta(debt.status)

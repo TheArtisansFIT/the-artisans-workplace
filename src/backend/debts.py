@@ -28,12 +28,20 @@ def _actor(group_id):
     return actor_id
 
 
+def _display_name(user_id):
+    user_store = current_app.extensions.get("user_store")
+    user = user_store.find_by_id(user_id) if user_store else None
+    return user["displayName"] if user else None
+
+
 def _public_debt(group_id, debt, report):
     return {
         "groupId": group_id,
         **{key: debt[key] for key in (
             "id", "expenseId", "debtorId", "creditorId", "amount", "status", "createdAt",
         )},
+        "debtorName": _display_name(debt["debtorId"]),
+        "creditorName": _display_name(debt["creditorId"]),
         "latestReport": _report_summary(report) if report else None,
     }
 

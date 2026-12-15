@@ -121,6 +121,8 @@ def test_creditor_not_organizer_decides_repayment_and_rejection_reason_persists(
     assert debts_resp.status_code == 200
     debt = debts_resp.get_json()["debts"][0]
     assert debt["status"] == "unpaid"
+    assert debt["debtorName"] == "Debtor"
+    assert debt["creditorName"] == "Creditor"
     assert debt["latestReport"]["status"] == "rejected"
     assert debt["latestReport"]["rejectionReason"] == "No matching transfer in Vietcombank yet."
 
@@ -174,12 +176,8 @@ def test_leave_group_blocked_by_unsettled_or_pending_debts_and_allowed_when_sett
     assert leave_unpaid.status_code == 409
     assert "unsettled debts" in leave_unpaid.get_json()["error"]["message"].lower()
 
-    # Creditor with unpaid receivable cannot leave
-    leave_creditor = client.delete(
-        f"/api/groups/{group['id']}/members/{creditor['user']['id']}",
-        headers=_auth(creditor["token"]),
-    )
-    assert leave_creditor.status_code == 409
+    # A creditor's unpaid receivable does not block leaving; the organizer
+    # cannot leave their own group under any circumstances.
 
     # Debtor submits repayment -> pending -> still cannot leave
     rpt = client.post(
@@ -283,3 +281,92 @@ def test_vietqr_generation_privacy_validation_and_payload(client):
     # Debt must NOT be marked paid just because VietQR was generated
     debts_resp = client.get(f"/api/groups/{group['id']}/debts", headers=_auth(debtor["token"]))
     assert debts_resp.get_json()["debts"][0]["status"] == "unpaid"
+
+
+def test_organizer_cannot_leave_own_group_with_unpaid_receivable(client):
+    # The organizer paid an expense, so a member owes the organizer.
+    # The organizer cannot leave their own group under any circumstances.
+    owner, creditor, debtor, group = _create_three_member_group(client)
+    _create_expense(
+        client,
+        owner["token"],
+        group["id"],
+        owner["user"]["id"],
+        [owner["user"]["id"], debtor["user"]["id"]],
+        amount=80000,
+    )
+
+    leave = client.delete(
+        f"/api/groups/{group['id']}/members/{owner['user']['id']}",
+        headers=_auth(owner["token"]),
+    )
+    assert leave.status_code == 409, leave.get_json()
+
+    members_resp = client.get(f"/api/groups/{group['id']}/members", headers=_auth(debtor["token"]))
+    member_ids = [m["userId"] for m in members_resp.get_json()["members"]]
+    assert owner["user"]["id"] in member_ids
+
+
+def test_organizer_cannot_leave_group_they_created_alone(client):
+    # The organizer cannot leave their own group, even when they created it alone.
+    owner = _register(client, "Solo Owner", "solo-owner@example.com")
+    grp_resp = client.post(
+        "/api/groups",
+        json={"name": "Solo Trip", "description": ""},
+        headers=_auth(owner["token"]),
+    )
+    assert grp_resp.status_code == 201
+    group = grp_resp.get_json()["group"]
+
+    leave = client.delete(
+        f"/api/groups/{group['id']}/members/{owner['user']['id']}",
+        headers=_auth(owner["token"]),
+    )
+    assert leave.status_code == 409, leave.get_json()
+
+
+def test_organizer_cannot_remove_member_with_unsettled_debts(client):
+    owner, creditor, debtor, group = _create_three_member_group(client)
+    expense = _create_expense(
+        client,
+        creditor["token"],
+        group["id"],
+        creditor["user"]["id"],
+        [creditor["user"]["id"], debtor["user"]["id"]],
+        amount=80000,
+    )
+    obligation_id = expense["obligations"][0]["id"]
+
+    # Debtor still owes money: the organizer cannot remove them yet.
+    blocked_unpaid = client.delete(
+        f"/api/groups/{group['id']}/members/{debtor['user']['id']}",
+        headers=_auth(owner["token"]),
+    )
+    assert blocked_unpaid.status_code == 409
+    assert "unsettled debts" in blocked_unpaid.get_json()["error"]["message"].lower()
+
+    # A pending repayment confirmation blocks removal too.
+    rpt = client.post(
+        f"/api/groups/{group['id']}/debts/{obligation_id}/repayment-reports",
+        headers=_auth(debtor["token"]),
+    )
+    assert rpt.status_code == 201
+    blocked_pending = client.delete(
+        f"/api/groups/{group['id']}/members/{debtor['user']['id']}",
+        headers=_auth(owner["token"]),
+    )
+    assert blocked_pending.status_code == 409
+    assert "pending" in blocked_pending.get_json()["error"]["message"].lower()
+
+    # Once settled, the organizer can remove the member.
+    conf = client.post(
+        f"/api/groups/{group['id']}/repayment-reports/{rpt.get_json()['report']['id']}/confirm",
+        headers=_auth(creditor["token"]),
+    )
+    assert conf.status_code == 200
+
+    removed = client.delete(
+        f"/api/groups/{group['id']}/members/{debtor['user']['id']}",
+        headers=_auth(owner["token"]),
+    )
+    assert removed.status_code == 200, removed.get_json()
