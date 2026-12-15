@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -20,6 +20,7 @@ import Modal from '../ui/Modal.jsx'
 import Notice from '../ui/Notice.jsx'
 import QrPlaceholder from '../ui/QrPlaceholder.jsx'
 import { useData } from '../../context/DataContext.jsx'
+import { generateVietQr } from '../../services/debtService.js'
 import { getMember, getMemberBankDetails } from '../../services/memberService.js'
 import {
   formatDate,
@@ -75,10 +76,7 @@ export default function DebtModal() {
   const debt = debts.find((item) => item.id === debtId && item.groupId === groupId)
   const isApiGroup = apiGroupIds.has(groupId)
   const requestedView = searchParams.get('view')
-  const [view, setView] = useState(() => {
-    if (isApiGroup && (requestedView === 'vietqr' || requestedView === 'qr')) return 'detail'
-    return VIEWS.includes(requestedView) ? requestedView : 'detail'
-  })
+  const [view, setView] = useState(() => (VIEWS.includes(requestedView) ? requestedView : 'detail'))
   const [result, setResult] = useState(null)
   const [report, setReport] = useState({
     date: todayInputValue(),
@@ -90,11 +88,34 @@ export default function DebtModal() {
   const [busy, setBusy] = useState(false)
   const [rejectMode, setRejectMode] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
-  const [message, setMessage] = useState(
-    debt ? `SplitNest ${debt.amount} VND` : 'SplitNest repayment',
-  )
+  const [message, setMessage] = useState('')
+  const [vietqrData, setVietqrData] = useState(null)
+  const [qrLoading, setQrLoading] = useState(false)
+  const [qrError, setQrError] = useState('')
 
   const close = () => navigate(`/groups/${groupId}?tab=debts`)
+
+  const loadApiVietQr = async () => {
+    if (!isApiGroup || qrLoading || !debt) return
+    setQrLoading(true)
+    setQrError('')
+    try {
+      const data = await generateVietQr(debt, message)
+      setVietqrData(data)
+      setView('qr')
+    } catch (error) {
+      setQrError(error.message || 'Could not generate VietQR code.')
+    } finally {
+      setQrLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (isApiGroup && view === 'qr' && !vietqrData && !qrLoading && !qrError && debt && debt.status !== 'settled') {
+      loadApiVietQr()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isApiGroup, view, debt?.id, debt?.status, vietqrData, qrLoading, qrError])
 
   if (!debt) {
     return (
@@ -120,8 +141,21 @@ export default function DebtModal() {
         }
       : null
   const receiverBank =
-    isApiGroup ? null : debt.to === currentUserId ? profileBank : getMemberBankDetails(debt.to)
-  const qrValue = `${receiverBank?.bankName ?? 'Bank'}|${receiverBank?.accountNumber ?? ''}|${debt.amount}|${message}`
+    isApiGroup
+      ? (vietqrData
+          ? {
+              bankName: vietqrData.bankName,
+              accountNumber: vietqrData.accountNumber,
+              accountHolder: vietqrData.accountHolder,
+            }
+          : null)
+      : debt.to === currentUserId
+        ? profileBank
+        : getMemberBankDetails(debt.to)
+  const transferMessage = message || `SplitNest ${debt.id}`
+  const qrValue = isApiGroup
+    ? (vietqrData?.payload ?? '')
+    : `${receiverBank?.bankName ?? 'Bank'}|${receiverBank?.accountNumber ?? ''}|${debt.amount}|${transferMessage}`
 
   const runAction = async (type, operation, localDetails = {}) => {
     if (busy) return
@@ -137,6 +171,7 @@ export default function DebtModal() {
             ? saved.report?.createdAt
             : saved.debt?.confirmedAt ?? saved.report?.decidedAt
           : new Date().toISOString(),
+        reason: saved?.report?.rejectionReason ?? localDetails.reason,
         ...(!isApiGroup ? localDetails : {}),
       })
       setView('result')
@@ -209,22 +244,32 @@ export default function DebtModal() {
         </Button>
         <Button
           icon={QrCode}
-          onClick={() => setView('qr')}
-          disabled={!receiverBank}
+          onClick={() => (isApiGroup ? loadApiVietQr() : setView('qr'))}
+          loading={qrLoading}
+          disabled={qrLoading || debt.status === 'settled' || (!isApiGroup && !receiverBank)}
         >
           Generate VietQR
         </Button>
       </>
     ) : view === 'qr' ? (
       <>
-        <Button
-          variant="outline"
-          icon={Download}
-          onClick={() => downloadQrSvg(qrValue, `splitnest-${debt.id}.svg`)}
-        >
-          Download QR
+        {qrValue && (
+          <Button
+            variant="outline"
+            icon={Download}
+            onClick={() => downloadQrSvg(qrValue, `splitnest-${debt.id}.svg`)}
+          >
+            Download QR
+          </Button>
+        )}
+        {isDebtor && debt.status === 'unpaid' && (
+          <Button variant="primary" icon={Check} onClick={() => setView('report')}>
+            I’ve paid — Report repayment
+          </Button>
+        )}
+        <Button variant={isDebtor && debt.status === 'unpaid' ? 'outline' : 'primary'} onClick={close}>
+          Done
         </Button>
-        <Button onClick={close}>Done</Button>
       </>
     ) : view === 'result' ? (
       <>
@@ -309,13 +354,13 @@ export default function DebtModal() {
                   <Button icon={ArrowRight} onClick={() => setView('report')}>
                     Report repayment
                   </Button>
-                  {!isApiGroup && <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
-                    Generate VietQR
-                  </Button>}
+                  <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
+                    Pay with VietQR
+                  </Button>
                 </>
               )}
 
-              {!isApiGroup && isReceiver && debt.status === 'unpaid' && (
+              {isReceiver && debt.status === 'unpaid' && (
                 <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
                   Generate VietQR
                 </Button>
@@ -341,7 +386,7 @@ export default function DebtModal() {
 
               {debt.lastRejection && debt.status === 'unpaid' && (
                 <Notice tone="warning">
-                  <strong>Last report rejected.</strong> {debt.lastRejection.reason} You can submit a new report after completing the transfer.
+                  <strong>Last report rejected.</strong> {debt.lastRejection.reason || 'No reason provided.'} You can submit a new report after completing the transfer.
                 </Notice>
               )}
 
@@ -435,6 +480,11 @@ export default function DebtModal() {
               </Field>
 
               </>}
+              {debt.lastRejection && debt.status === 'unpaid' && (
+                <Notice tone="warning" style={{ marginBottom: 14 }}>
+                  <strong>Last report rejected.</strong> {debt.lastRejection.reason || 'No reason provided.'}
+                </Notice>
+              )}
               <Notice tone="warning">
                 Submitting this form does not move money or verify a bank transaction. {receiver?.name} must confirm receipt.
               </Notice>
@@ -446,9 +496,9 @@ export default function DebtModal() {
               <div className="summary-row"><span>Receiver</span><strong>{receiver?.name}{isReceiver ? ' (you)' : ''}</strong></div>
               <div className="summary-row"><span>Outstanding</span><strong>{formatVND(debt.amount)}</strong></div>
               <div className="summary-row"><span>After confirmation</span><strong>0 VND</strong></div>
-              {!isApiGroup && <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
-                Generate VietQR
-              </Button>}
+              <Button variant="outline" icon={QrCode} onClick={() => setView('vietqr')}>
+                Pay with VietQR
+              </Button>
             </aside>
           </div>
         </form>
@@ -479,7 +529,7 @@ export default function DebtModal() {
 
             {rejectMode && (
               <div style={{ marginTop: 16 }}>
-                {!isApiGroup && <Field
+                <Field
                   label="Reason for rejection"
                   htmlFor="reject-reason"
                   hint="This is shown to the debtor so they can fix the report."
@@ -493,7 +543,7 @@ export default function DebtModal() {
                     maxLength={200}
                     autoFocus
                   />
-                </Field>}
+                </Field>
                 <div className="inline">
                   <Button variant="danger" icon={X} onClick={handleReject} disabled={busy || !isReceiver || debt.status !== 'pending'}>
                     Reject repayment
@@ -531,7 +581,20 @@ export default function DebtModal() {
               </div>
             </div>
 
-            {receiverBank ? (
+            {qrError && (
+              <Notice tone="warning" role="alert" style={{ marginBottom: 14 }}>
+                {qrError}
+                {isReceiver && (
+                  <> <Link to="/profile">Update your bank details</Link>.</>
+                )}
+              </Notice>
+            )}
+
+            {isApiGroup ? (
+              <Notice tone="info" style={{ marginBottom: 14 }}>
+                SplitNest will fetch {receiver?.name}’s saved bank destination and build a NAPAS 247 VietQR code for {formatVND(debt.amount)}.
+              </Notice>
+            ) : receiverBank ? (
               <div className="bank-recipient">
                 <div className="summary-row"><span>Bank</span><strong>{receiverBank.bankName}</strong></div>
                 <div className="summary-row"><span>Account number</span><strong>{receiverBank.accountNumber}</strong></div>
@@ -566,7 +629,7 @@ export default function DebtModal() {
               <input
                 id="vietqr-message"
                 className="input"
-                value={message}
+                value={transferMessage}
                 onChange={(event) => setMessage(event.target.value)}
                 maxLength={100}
               />
@@ -597,27 +660,46 @@ export default function DebtModal() {
         </div>
       )}
 
-      {view === 'qr' && receiverBank && (
+      {view === 'qr' && (
         <div className="qr-layout">
           <section className="qr-payment">
-            <QrPlaceholder value={qrValue} label="VietQR payment code" />
-            <h3>{formatVND(debt.amount)}</h3>
-            <p>{receiverBank.accountHolder} · {receiverBank.bankName} · {receiverBank.accountNumber}</p>
-            <span className="badge badge--primary qr-payment__message">{message}</span>
-            <div className="qr-payment__actions">
-              <Button
-                variant="outline"
-                icon={Download}
-                onClick={() => downloadQrSvg(qrValue, `splitnest-${debt.id}.svg`)}
-              >
-                Download QR
-              </Button>
-            </div>
-            <p className="qr-caption">
-              Illustrative placeholder only — not a functional VietQR payment
-              code. Complete the transfer in a banking app, then report it in
-              SplitNest.
-            </p>
+            {qrLoading ? (
+              <Notice tone="info">Generating VietQR payment code…</Notice>
+            ) : qrError ? (
+              <Notice tone="warning" role="alert">
+                {qrError}
+                {isReceiver && (
+                  <> <Link to="/profile">Update your bank details</Link>.</>
+                )}
+              </Notice>
+            ) : receiverBank && qrValue ? (
+              <>
+                <QrPlaceholder value={qrValue} label="VietQR payment code" />
+                <h3>{formatVND(debt.amount)}</h3>
+                <p>{receiverBank.accountHolder} · {receiverBank.bankName} · {receiverBank.accountNumber}</p>
+                <span className="badge badge--primary qr-payment__message">
+                  {vietqrData?.description ?? transferMessage}
+                </span>
+                <div className="qr-payment__actions">
+                  <Button
+                    variant="outline"
+                    icon={Download}
+                    onClick={() => downloadQrSvg(qrValue, `splitnest-${debt.id}.svg`)}
+                  >
+                    Download QR
+                  </Button>
+                </div>
+                <p className="qr-caption">
+                  Scan this VietQR code in a supported Vietnamese banking app.
+                  Generating or scanning this QR does not mark the debt as paid —
+                  after transferring, report the repayment in SplitNest so {receiver?.name} can confirm it.
+                </p>
+              </>
+            ) : (
+              <Notice tone="warning">
+                VietQR details are not available yet.
+              </Notice>
+            )}
           </section>
 
           <aside className="panel debt-summary">

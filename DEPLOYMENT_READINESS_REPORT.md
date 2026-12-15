@@ -275,3 +275,115 @@ No blockers remain for the implemented use cases (UC-01 … UC-16).
 
 No sensitive values (passwords, tokens, credentials, bank account numbers) are included
 in this report.
+
+---
+
+## 9. Manual-Testing Remediation (2026-12-15, second pass)
+
+Sections 1–8 above are the prior audit, in which UC-17/VietQR was out of scope and
+leave-group/debt flows were verified at API level only. Manual testing then exposed
+five user-journey gaps. This section supersedes Sections 5 and 7 for those items.
+
+### Root causes found
+
+| # | Issue | Root cause |
+|---|-------|-----------|
+| 1 | Owner could not handle repayment reports | Backend confirm/reject already existed and is authorized by **creditor** (`creditorId` on the obligation), not by group organizer. The UI buried it: pending reports had no dedicated section on the Debts tab, and the organizer (often not the creditor) saw no actionable queue. Rejection had no reason field end-to-end (backend discarded it). |
+| 2 | Missing confirm/reject actions | `DebtModal` review view existed but was only reachable per-debt; Debts tab had no pending-reports panel, no quick-confirm, and no pending badge on the Debts tab. Reject reason was hidden for API groups and never sent/persisted. |
+| 3 | Members could not leave groups | Backend self-leave (`DELETE /groups/:id/members/:userId`) existed, but the Members tab only rendered a Leave/Remove action for the organizer, so non-organizer members had no entry point. No confirmation dialog, and no rule for unsettled/pending debts. |
+| 4 | Debtor could not initiate payment | Debts tab labelled the debtor action "Report repayment" with no VietQR entry point for API groups (the vietqr view was force-redirected to detail for API groups); creditor bank details were never fetched for API groups. |
+| 5 | VietQR could not be generated (UC-17) | No backend VietQR route (404), no EMVCo/NAPAS payload builder, frontend rendered a deterministic fake QR matrix and a pipe-delimited non-standard string. |
+
+### Changes made
+
+**Backend**
+- `src/backend/vietqr.py` (new): curated registry of 23 Vietnamese banks (BIN, code,
+  short name, aliases), accent/case-insensitive bank resolution, account-number and
+  description sanitization, EMVCo/NAPAS-247 payload builder
+  (`00/01/38` merchant template `A000000727` + BIN/account + `QRIBFTTA`, currency
+  `704`, amount tag `54`, purpose tag `62/08`, CRC-16/CCITT-FALSE), `GET /api/vietqr/banks`.
+- `POST /api/groups/:groupId/debts/:obligationId/vietqr` (`debts.py`): debtor or
+  creditor only (403 otherwise, account details never returned to unrelated members),
+  409 if settled, 400 `missing_bank_details` / `unsupported_bank` with guidance, amount
+  and description from the obligation. QR generation never changes debt status.
+  `find_debt_for_group` added to memory + Mongo stores.
+- Rejection reason: optional `reason` (≤200 chars) on reject, persisted in memory and
+  Mongo stores (`rejection_reason`, validator updated in `database/collection.py`),
+  returned in report summaries so the debtor sees it and can resubmit. Duplicate
+  confirm/reject still 409 via existing state checks.
+- Leave group (`groups.py`): self-leave now blocked (409) when the member is the last
+  active member, has a pending repayment, or any unsettled debt/receivable; message
+  distinguishes pending vs unsettled. Organizer self-leave retained per existing
+  UC-15/UC-16 rules (allowed when not last and settled); organizer still cannot be
+  removed by others.
+
+**Frontend**
+- Debts tab: "Pay debt" action for debtors, "VietQR" shortcut, rejection-reason display,
+  and a **Pending repayment reports** panel for the creditor with one-click Confirm,
+  Reject (opens review with reason field), and Details; pending-count badge on the
+  Debts tab in `GroupOverviewPage`.
+- `DebtModal`: API groups now support the full vietqr→qr flow — fetches the backend
+  payload, renders a real scannable QR (`qrcode` library via `utils/qr.js`), shows
+  bank/amount/description, download-SVG, and "I've paid — Report repayment" handoff.
+  Reject reason field enabled for API groups and sent to the backend. Fixed a
+  hooks-order violation (`useEffect` after an early return) introduced during this work.
+- Members tab: Leave action for every member (row + side panel) with confirmation
+  modal that explains blockers (last member / pending / unsettled) before calling the
+  backend; on success the group is removed from the user's active list
+  (`DataContext`) and the user is routed to `/groups`.
+- Profile bank form: datalist of supported banks (from `GET /api/vietqr/banks` with a
+  hardcoded fallback) so saved bank names resolve for VietQR.
+- JoinGroupPage hardening carried over from the in-progress work (duplicate-submit
+  guard, loading-preview state, `alreadyMember` from preview) with regression tests.
+
+**Tests**
+- Backend `test_payment_and_membership_workflows.py` (5 tests): non-organizer creditor
+  decides + rejection reason persists + debtor sees reason + duplicate decisions 409;
+  leave blocked by unsettled/pending (debtor and creditor) and allowed once settled,
+  member list/access updated; VietQR privacy (unrelated member 403, no account leak),
+  missing/unsupported bank errors, payload structure/amount/CRC (incl. canonical
+  CRC-16/CCITT-FALSE check value `29B1` for `"123456789"`), and debt not settled by
+  QR generation.
+- Frontend `paymentAndLeaveWorkflows.test.js` (5 tests), `joinGroupPage.test.js`
+  (11 tests), and `debtsTab.test.js` (2 tests: creditor sees the pending-reports
+  panel with Confirm/Reject and a refetch on open; debtor sees the red "!"
+  report shortcut next to VietQR).
+- Debts are now refetched when the Debts tab opens and polled every 15s / on
+  window focus (`DataContext`), so a debtor's new report appears in the
+  creditor/owner's pending panel and tab badge without a manual reload.
+  Note the decider is the obligation's creditor (usually the owner who paid);
+  an organizer who is not the creditor still gets 403 from the backend.
+- Fixed two stale backend validation tests (`test_use_cases.py`): display-name limit
+  is 100 and expense-description limit is 255 in both frontend and backend; tests
+  expected 80/120 (pre-existing failures on this branch, unrelated to the diff).
+- `(cd src/frontend && npm test)`: 65 passed. Production build (`npm run build`): OK.
+- Real-HTTP journey against the live Flask server (memory store, 18 checks): creditor
+  bank details → group → joins → expense → debtor VietQR (debt stays unpaid) → report
+  → organizer-not-creditor confirm 403 → creditor reject with reason → debtor sees
+  reason → leave blocked 409 → resubmit → creditor confirms (paid) → duplicate
+  confirm 409 → settled debtor leaves → member list/access updated. All passed.
+
+**Backend suite:** 274 passed, 8 skipped (MongoDB replica-set tests still require
+`SPLITNEST_TEST_MONGO_URI`; see Section 3). UC-01–UC-16 coverage remains green.
+
+### Remaining limitations / caveats
+
+1. **Browser verification not performed.** No browser automation or interactive browser
+   was available in the working environment, so the UI was verified via Jest render
+   tests, the production build, and real-HTTP API checks only — not by opening the
+   pages. The five journeys should be click-tested in a browser before release.
+2. **VietQR coverage:** bank resolution uses a curated list of 23 banks; a creditor
+   whose saved bank name does not resolve gets a clear `unsupported_bank` error
+   (fixable by re-saving a supported bank name, e.g. "Vietcombank"). Transfer
+   descriptions are ASCII-sanitized and truncated to 50 characters, and only banking
+   apps that support NAPAS 247 VietQR can scan the codes. SplitNest cannot verify that
+   a transfer occurred — settlement still requires creditor confirmation, by design.
+3. **Local (non-API) demo groups** still render a local QR string, not a VietQR
+   payload; the functional VietQR flow applies to API-backed groups.
+4. **Leave-group rule change:** members with unsettled debts/receivables or pending
+   repayments can no longer leave until settled (409). This is intentional, but it is
+   a behaviour change from the prior "always may leave" rule and should be confirmed
+   with stakeholders.
+5. MongoDB replica-set tests (Section 3) and production index provisioning remain
+   outstanding before production release.
+

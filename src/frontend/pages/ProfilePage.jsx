@@ -9,9 +9,14 @@ import PageHeader from '../components/ui/PageHeader.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useData } from '../context/DataContext.jsx'
 import { authService } from '../services/authService.js'
+import { fetchSupportedBanks } from '../services/debtService.js'
 import { formatDate } from '../utils/format.js'
 
 const EMPTY_BANK = { bankName: '', accountNumber: '', accountHolder: '' }
+const FALLBACK_BANKS = [
+  'Vietcombank', 'Techcombank', 'BIDV', 'VietinBank', 'MB Bank', 'ACB',
+  'VPBank', 'TPBank', 'Sacombank', 'Agribank', 'HDBank', 'VIB', 'SHB', 'MSB', 'OCB',
+]
 
 function getProfileBank(profile) {
   if (!profile?.bankName && !profile?.accountNumber && !profile?.accountHolder) {
@@ -37,6 +42,7 @@ export default function ProfilePage() {
   const [formError, setFormError] = useState('')
   const [profileRead, setProfileRead] = useState(null)
   const [loadAttempt, setLoadAttempt] = useState(0)
+  const [supportedBanks, setSupportedBanks] = useState(FALLBACK_BANKS)
   const profileId = user?.id
   const currentProfile = profileRead?.id === profileId && profileRead?.attempt === loadAttempt ? profileRead : null
   const bank = currentProfile?.bank ?? EMPTY_BANK
@@ -48,6 +54,13 @@ export default function ProfilePage() {
       ({ user: owner }) => { if (active) setProfileRead({ id: profileId, attempt: loadAttempt, bank: getProfileBank(owner) }) },
       (error) => { if (active) setProfileRead({ id: profileId, attempt: loadAttempt, error: error.message }) },
     )
+    fetchSupportedBanks()
+      .then((banks) => {
+        if (active && banks.length > 0) {
+          setSupportedBanks(banks.map((bank) => bank.shortName))
+        }
+      })
+      .catch(() => {})
     return () => { active = false }
   }, [profileId, loadAttempt])
 
@@ -266,10 +279,16 @@ export default function ProfilePage() {
           ) : (
             <form onSubmit={handleSave} noValidate>
               <div className="bank-fields">
-                <Field label="Bank name" htmlFor="bank-name" error={errors.bankName}>
+                <Field
+                  label="Bank name"
+                  htmlFor="bank-name"
+                  error={errors.bankName}
+                  hint="Choose a supported Vietnamese bank (e.g. Vietcombank, Techcombank, MB Bank) for VietQR."
+                >
                   <input
                     id="bank-name"
                     name="bankName"
+                    list="vietqr-bank-list"
                     className={`input ${errors.bankName ? 'input--error' : ''}`}
                     value={values.bankName}
                     onChange={update}
@@ -277,6 +296,11 @@ export default function ProfilePage() {
                     autoComplete="organization"
                     aria-invalid={Boolean(errors.bankName) || undefined}
                   />
+                  <datalist id="vietqr-bank-list">
+                    {supportedBanks.map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
                 </Field>
 
                 <div className="form-grid">

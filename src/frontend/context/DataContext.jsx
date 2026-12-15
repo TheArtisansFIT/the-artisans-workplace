@@ -116,6 +116,24 @@ export function DataProvider({ children }) {
     }
   }, [user?.id, apiGroupIds, refreshVersion, setApiGroupData])
 
+  // Keep API debts fresh so a repayment report submitted by another member
+  // appears (pending panel + badge) without a manual reload.
+  useEffect(() => {
+    if (!user?.id || apiGroupIds.size === 0) return undefined
+    const refresh = () => refreshApiGroups()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    const timer = window.setInterval(refresh, 15000)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [user?.id, apiGroupIds, refreshApiGroups])
+
   const getGroup = useCallback(
     (groupId) => {
       const group = findGroup(groups, groupId)
@@ -264,7 +282,7 @@ export function DataProvider({ children }) {
   const rejectRepayment = useCallback(async (debtId, reason) => {
     const debt = debts.find((item) => item.id === debtId)
     if (!debt) return
-    if (apiGroupIds.has(debt.groupId)) return applyRepayment(debt, () => decideRepayment(debt, 'reject'))
+    if (apiGroupIds.has(debt.groupId)) return applyRepayment(debt, () => decideRepayment(debt, 'reject', { reason }))
     setDebts((current) =>
       current.map((debt) =>
         debt.id === debtId ? rejectDebtRepayment(debt, reason) : debt,
@@ -300,7 +318,18 @@ export function DataProvider({ children }) {
     async (groupId, memberId) => {
       if (apiGroupIds.has(groupId)) {
         await removeMemberFromApi(groupId, memberId)
-        refreshApiGroups()
+        if (memberId === currentUserId) {
+          setGroups((current) => current.filter((group) => group.id !== groupId))
+          setApiData((current) => {
+            const userGroups = current[currentUserId]
+            if (!userGroups || !(groupId in userGroups)) return current
+            const nextUserGroups = { ...userGroups }
+            delete nextUserGroups[groupId]
+            return { ...current, [currentUserId]: nextUserGroups }
+          })
+        } else {
+          refreshApiGroups()
+        }
         return
       }
       setGroups((current) =>
@@ -309,7 +338,7 @@ export function DataProvider({ children }) {
         ),
       )
     },
-    [apiGroupIds, refreshApiGroups],
+    [apiGroupIds, currentUserId, refreshApiGroups],
   )
 
   const value = useMemo(

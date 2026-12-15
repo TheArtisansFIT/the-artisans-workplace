@@ -14,6 +14,7 @@ from database.connection import connect_database
 
 from .auth import auth_bp, seed_demo_user
 from .debts import debts_bp
+from .vietqr import vietqr_bp
 from .errors import ApiError
 from .expenses import expenses_bp
 from .groups import groups_bp
@@ -115,6 +116,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(invitations_bp)
     app.register_blueprint(expenses_bp)
     app.register_blueprint(debts_bp)
+    app.register_blueprint(vietqr_bp)
 
     @app.get("/health")
     def health() -> Response:

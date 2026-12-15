@@ -605,6 +605,8 @@ class ExpenseStore(Protocol):
 
     def delete_expense(self, expense_id: str) -> bool: ...
 
+    def find_debt_for_group(self, group_id: str, obligation_id: str) -> dict | None: ...
+
     def list_debts_for_member(self, group_id: str, actor_id: str) -> list[dict]: ...
 
     def has_reports_for_expense(self, expense_id: str) -> bool: ...
@@ -614,7 +616,13 @@ class ExpenseStore(Protocol):
     ) -> tuple[dict, dict]: ...
 
     def decide_repayment_report(
-        self, group_id: str, actor_id: str, report_id: str, decision: str, decided_at: str
+        self,
+        group_id: str,
+        actor_id: str,
+        report_id: str,
+        decision: str,
+        decided_at: str,
+        rejection_reason: str | None = None,
     ) -> tuple[dict, dict]: ...
 
 
@@ -776,6 +784,16 @@ class MemoryExpenseStore:
         if expense.get("locked") or self.has_reports_for_expense(expense["id"]):
             raise ExpenseLockedError
 
+    def find_debt_for_group(self, group_id: str, obligation_id: str) -> dict | None:
+        with self._lock:
+            debt = self._obligations.get(obligation_id)
+            if debt is None:
+                return None
+            expense = self._expenses.get(debt["expenseId"])
+            if expense is None or expense["groupId"] != group_id:
+                return None
+            return dict(debt)
+
     def list_debts_for_member(self, group_id, actor_id):
         with self._lock:
             debts = [
@@ -811,7 +829,9 @@ class MemoryExpenseStore:
             self._expenses[expense["id"]] = {**expense, "locked": True}
             return dict(report), dict(debt)
 
-    def decide_repayment_report(self, group_id, actor_id, report_id, decision, decided_at):
+    def decide_repayment_report(
+        self, group_id, actor_id, report_id, decision, decided_at, rejection_reason=None
+    ):
         with self._lock:
             report = self._reports.get(report_id)
             expense = self._expenses.get(report["expenseId"]) if report else None
@@ -820,7 +840,10 @@ class MemoryExpenseStore:
             require_repayment_actor(expense, debt, group_id, actor_id, "creditorId")
             if report["status"] != "pending" or debt["status"] != "pending":
                 raise RepaymentStateConflict
-            report = {**report, "status": decision, "decidedAt": decided_at}
+            updated_report = {**report, "status": decision, "decidedAt": decided_at}
+            if decision == "rejected" and rejection_reason:
+                updated_report["rejectionReason"] = rejection_reason
+            report = updated_report
             debt = {**debt, "status": _DECISION_DEBT_STATUS[decision]}
             self._reports[report_id] = report
             self._obligations[debt["id"]] = debt
@@ -1042,13 +1065,16 @@ class MongoExpenseStore:
 
     @staticmethod
     def _to_report(document):
-        return {
+        report = {
             "id": document["_id"], "expenseId": document["expense_id"],
             "debtorId": document["debtor_id"],
             "status": _REPORT_STATUS_FROM_DB[document["status"]],
             "createdAt": _iso_timestamp(document["created_at"]),
             "decidedAt": _iso_timestamp(document["decided_at"]) if document.get("decided_at") else None,
         }
+        if document.get("rejection_reason"):
+            report["rejectionReason"] = document["rejection_reason"]
+        return report
 
     @staticmethod
     def _to_report_document(report):
@@ -1059,7 +1085,19 @@ class MongoExpenseStore:
         }
         if report.get("decidedAt"):
             document["decided_at"] = _parse_timestamp(report["decidedAt"])
+        if report.get("rejectionReason"):
+            document["rejection_reason"] = report["rejectionReason"]
         return document
+
+    def find_debt_for_group(self, group_id: str, obligation_id: str) -> dict | None:
+        def read(session):
+            debt = self._to_obligation(self._obligations.find_one({"_id": obligation_id}, session=session))
+            expense = self._repayment_expense(debt, session)
+            if debt is None or expense is None or expense["groupId"] != group_id:
+                return None
+            return debt
+
+        return self._transaction(read)
 
     def list_debts_for_member(self, group_id, actor_id):
         def read(session):
@@ -1117,7 +1155,9 @@ class MongoExpenseStore:
                 raise RepaymentStateConflict from exc
             raise
 
-    def decide_repayment_report(self, group_id, actor_id, report_id, decision, decided_at):
+    def decide_repayment_report(
+        self, group_id, actor_id, report_id, decision, decided_at, rejection_reason=None
+    ):
         def write(session):
             document = self._reports.find_one({"_id": report_id}, session=session)
             if document is None:
@@ -1131,6 +1171,8 @@ class MongoExpenseStore:
                 raise RepaymentStateConflict
             changes = {"status": _REPORT_STATUS_TO_DB[decision],
                        "decided_at": _parse_timestamp(decided_at)}
+            if decision == "rejected" and rejection_reason:
+                changes["rejection_reason"] = rejection_reason
             result = self._reports.update_one(
                 {"_id": report_id, "status": "Pending"}, {"$set": changes}, session=session
             )

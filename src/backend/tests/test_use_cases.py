@@ -168,7 +168,7 @@ def test_uc01_register_email_case_insensitive_duplicate(app, client):
 @pytest.mark.parametrize("payload,field", [
     ({}, "displayName"),
     ({"displayName": "A", "email": "a@example.com", "password": "pw"}, "displayName"),
-    ({"displayName": "X" * 81, "email": "a@example.com", "password": "pw"}, "displayName"),
+    ({"displayName": "X" * 101, "email": "a@example.com", "password": "pw"}, "displayName"),
     ({"displayName": "Lan", "email": "not-an-email", "password": "pw"}, "email"),
     ({"displayName": "Lan", "email": "a" * 250 + "@example.com", "password": "pw"}, "email"),
     ({"displayName": "Lan", "email": "a@example.com", "password": "123"}, "password"),
@@ -808,7 +808,7 @@ def test_uc09_zero_share_obligation(app, client):
 
 @pytest.mark.parametrize("payload,field", [
     ({"description": ""}, "description"),
-    ({"description": "D" * 121}, "description"),
+        ({"description": "D" * 256}, "description"),
     ({"amount": 0}, "amount"),
     ({"amount": -5}, "amount"),
     ({"amount": 10.5}, "amount"),

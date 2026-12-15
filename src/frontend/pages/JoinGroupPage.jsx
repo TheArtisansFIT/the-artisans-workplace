@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, Check, Loader2, UsersRound } from 'lucide-react'
 import Brand from '../components/layout/Brand.jsx'
@@ -21,6 +21,7 @@ export default function JoinGroupPage() {
   const [previewing, setPreviewing] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const submittingRef = useRef(false)
   useEffect(() => {
     if (localGroup || !isAuthenticated) return undefined
     let active = true
@@ -45,13 +46,16 @@ export default function JoinGroupPage() {
     }
   }, [inviteToken, isAuthenticated, localGroup, user?.id])
   const currentPreview = preview?.inviteToken === inviteToken ? preview : null
+  const isLoadingPreview = isAuthenticated && !localGroup && (previewing || !currentPreview)
   const group = localGroup ?? currentPreview?.group
   const isMember = localGroup?.memberIds.includes(currentUserId) ?? false
+  const alreadyMember = localGroup ? isMember : (currentPreview?.alreadyMember ?? false)
   const currentPath = `/join/${inviteToken}`
   const authLink = `/login?redirect=${encodeURIComponent(currentPath)}`
 
   const handleJoin = async () => {
-    if (!group || busy) return
+    if (!group || busy || submittingRef.current) return
+    submittingRef.current = true
     setBusy(true)
     setError('')
     try {
@@ -61,6 +65,7 @@ export default function JoinGroupPage() {
     } catch (failure) {
       setError(failure.message)
     } finally {
+      submittingRef.current = false
       setBusy(false)
     }
   }
@@ -109,7 +114,7 @@ export default function JoinGroupPage() {
               Your invite link is kept as the return address.
             </p>
           </section>
-        ) : previewing ? (
+        ) : isLoadingPreview ? (
           <section className="join-card">
             <span className="join-card__icon" aria-hidden="true">
               <Loader2 size={30} />
@@ -123,7 +128,7 @@ export default function JoinGroupPage() {
               <AlertTriangle size={30} />
             </span>
             <h1>This invite link is not valid</h1>
-            <p>{error}</p>
+            {(currentPreview?.error || error) && <p>{currentPreview?.error || error}</p>}
             <p>
               The link may be mistyped or no longer exist. Ask a group member
               to send you a new invitation.
@@ -188,7 +193,7 @@ export default function JoinGroupPage() {
               <div>
                 <strong>{group.name}</strong>
                 <span>
-                  {group.description} · {group.memberCount ?? group.memberIds.length} members
+                  {group.description} · {group.memberCount ?? group.memberIds?.length ?? 0} members
                 </span>
               </div>
             </div>
@@ -206,7 +211,7 @@ export default function JoinGroupPage() {
 
             {error && <p role="alert">{error}</p>}
             <Button block size="lg" disabled={busy} onClick={handleJoin} iconRight={ArrowRight}>
-              {currentPreview?.alreadyMember ? 'Open group' : 'Join group'}
+              {busy ? 'Joining…' : 'Join group'}
             </Button>
             <Button as={Link} to="/groups" variant="ghost" block>
               Not now

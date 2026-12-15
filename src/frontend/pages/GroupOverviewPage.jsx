@@ -91,6 +91,9 @@ export default function GroupOverviewPage() {
   const tabParam = searchParams.get('tab')
   const isExpensePath = location.pathname.includes('/expenses')
   const isDebtPath = location.pathname.includes('/debts')
+  const pendingReviewCount = debts.filter(
+    (debt) => debt.groupId === groupId && debt.to === currentUserId && debt.status === 'pending',
+  ).length
   const activeTab = isDebtPath
     ? 'debts'
     : isExpensePath
@@ -155,6 +158,11 @@ export default function GroupOverviewPage() {
             aria-current={activeTab === tab.id ? 'page' : undefined}
           >
             {tab.label}
+            {tab.id === 'debts' && pendingReviewCount > 0 && (
+              <Badge tone="pending" style={{ marginLeft: 8 }}>
+                {pendingReviewCount}
+              </Badge>
+            )}
           </Link>
         ))}
       </nav>
