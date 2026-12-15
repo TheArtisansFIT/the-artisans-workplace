@@ -52,7 +52,7 @@ export default function LoginPage() {
     }
     if (!values.password) {
       nextErrors.password = 'Enter your password.'
-    } else if (values.password.length < 6) {
+    } else if (characterCount(values.password) < 6) {
       nextErrors.password = 'Password must be at least 6 characters.'
     }
     return nextErrors
@@ -199,3 +199,4 @@ export default function LoginPage() {
     </AuthLayout>
   )
 }
+import { characterCount } from '../utils/inputValidation.js'

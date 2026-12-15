@@ -30,8 +30,7 @@ def create_collection(db, name, validator):
         except OperationFailure as exc:
             raise RuntimeError(
                 f"Could not update the validator for collection '{name}'. "
-                "Existing documents may violate the new schema. Drop and "
-                "recreate the development database, then rerun this script."
+                "Review the existing data and database configuration before retrying."
             ) from exc
 
 
@@ -47,6 +46,15 @@ if __name__ == "__main__":
     for name, value in vars(collection).items():
         if name.endswith("_validator"):
             cname = name.removesuffix("_validator")
+            if cname in {"users", "groups", "expenses", "repayment_obligations", "expense_shares"}:
+                invalid = db[cname].count_documents({"$nor": [{"$jsonSchema": value}]})
+                if invalid:
+                    raise RuntimeError(f"{cname}: {invalid} existing documents violate the target schema. Review before initialization.")
+
+    for name, value in vars(collection).items():
+        if name.endswith("_validator"):
+            cname = name.removesuffix("_validator")
             create_collection(db, cname, value)
 
     ensure_all_indexes(db)
+    db.expense_shares.create_index([("expense_id", 1), ("participant_id", 1)], unique=True)

@@ -108,6 +108,15 @@ def test_bank_details_reject_short_account_number(
     assert "accountNumber" in response.get_json()["error"]["fields"]
 
 
+def test_bank_account_number_at_storage_limit_stays_a_string(client, register_user):
+    token = register_user()["token"]
+    number = "0" * 39 + "1"
+    saved = save_bank_details(client, token, accountNumber=f" {number} ")
+    assert saved.status_code == 200 and saved.json["user"]["accountNumber"] == number
+    invalid = save_bank_details(client, token, accountNumber=number + "2")
+    assert invalid.status_code == 400 and "accountNumber" in invalid.json["error"]["fields"]
+
+
 def test_user_can_remove_bank_details(
     client: FlaskClient, register_user
 ) -> None:

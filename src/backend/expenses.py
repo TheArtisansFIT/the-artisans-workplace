@@ -21,11 +21,10 @@ from .access_control import (
 )
 from .errors import ApiError, validation_error
 from .expense_rules import PayerOnlyExpenseError, require_non_payer
-from .split_calculator import calculate_shares
+from database.collection import EXPENSE_AMOUNT_MAX, EXPENSE_DESCRIPTION_MAX
 from .store import (
     ExpenseLockedError,
     ExpenseStore,
-    _build_obligations,
 )
 
 expenses_bp = Blueprint("expenses", __name__, url_prefix="/api/groups")
@@ -76,8 +75,8 @@ def _validate_expense_input(
     if not description:
         if not partial or "description" in data:
             fields["description"] = "Add a short description."
-    elif len(description) > 120:
-        fields["description"] = "Use 120 characters or fewer."
+    elif len(description) > EXPENSE_DESCRIPTION_MAX:
+        fields["description"] = f"Use {EXPENSE_DESCRIPTION_MAX} characters or fewer."
 
     amount = data.get("amount")
     if partial and "amount" not in data:
@@ -87,6 +86,8 @@ def _validate_expense_input(
             fields["amount"] = "Enter an amount."
     elif not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
         fields["amount"] = "Enter whole đồng only, greater than 0."
+    elif amount > EXPENSE_AMOUNT_MAX:
+        fields["amount"] = f"Enter {EXPENSE_AMOUNT_MAX:,} VND or less."
 
     date = _text(data, "date")
     if partial and "date" not in data:
@@ -154,6 +155,7 @@ def _public_expense(
         "createdBy": expense["createdBy"],
         "createdAt": expense["createdAt"],
         "locked": bool(expense.get("locked", False)),
+        "shares": expense["shares"],
     }
     if obligations is not None:
         public["obligations"] = [
@@ -202,12 +204,8 @@ def create_expense(group_id: str):
         "locked": False,
     }
 
-    shares = calculate_shares(expense["amount"], expense["participantIds"])
-    obligations = _build_obligations(expense, shares, created_at)
-
-    get_expense_store().create_expense(expense, obligations)
-
-    return jsonify(expense=_public_expense(expense, obligations)), 201
+    saved, obligations = get_expense_store().create_expense(expense)
+    return jsonify(expense=_public_expense(saved, obligations)), 201
 
 
 @expenses_bp.get("/<group_id>/expenses")

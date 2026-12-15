@@ -30,6 +30,9 @@ export function visibleDebts(debts, groupId, userId) {
 }
 
 export function userShare(expense, userId) {
+  if (Array.isArray(expense.shares)) {
+    return expense.shares.find((share) => share.participantId === userId)?.amount ?? 0
+  }
   if (!expense.participantIds.includes(userId)) return 0
   const obligation = expense.obligations?.find((item) => item.debtorId === userId)
   if (userId === expense.paidBy && Array.isArray(expense.obligations)) {

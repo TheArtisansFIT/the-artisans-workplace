@@ -79,9 +79,19 @@ export default function ProfilePage() {
   const handleSave = async (event) => {
     event.preventDefault()
     const nextErrors = {}
-    if (!values.bankName.trim()) nextErrors.bankName = 'Enter the bank name.'
-    if (!values.accountNumber.trim()) nextErrors.accountNumber = 'Enter the account number.'
-    if (!values.accountHolder.trim()) nextErrors.accountHolder = 'Enter the account holder name.'
+    const bankName = values.bankName.trim()
+    const accountNumber = values.accountNumber.trim()
+    const accountHolder = values.accountHolder.trim().toUpperCase()
+    if (!bankName) nextErrors.bankName = 'Enter the bank name.'
+    else if (characterCount(bankName) > 100) nextErrors.bankName = 'Use 100 characters or fewer.'
+    if (!accountNumber) nextErrors.accountNumber = 'Enter the account number.'
+    else if (characterCount(accountNumber) < 4 || characterCount(accountNumber) > 40) {
+      nextErrors.accountNumber = 'Use between 4 and 40 characters.'
+    }
+    if (!accountHolder) nextErrors.accountHolder = 'Enter the account holder name.'
+    else if (characterCount(accountHolder) < 2 || characterCount(accountHolder) > 100) {
+      nextErrors.accountHolder = 'Use between 2 and 100 characters.'
+    }
     setErrors(nextErrors)
     setFormError('')
     if (Object.keys(nextErrors).length > 0) return
@@ -89,9 +99,9 @@ export default function ProfilePage() {
     setSaving(true)
     try {
       const { user: owner } = await authService.saveBankDetails({
-        bankName: values.bankName.trim(),
-        accountNumber: values.accountNumber.trim(),
-        accountHolder: values.accountHolder.trim().toUpperCase(),
+        bankName,
+        accountNumber,
+        accountHolder,
       })
       setProfileRead({ id: profileId, attempt: loadAttempt, bank: getProfileBank(owner) })
       setEditing(false)
@@ -344,3 +354,4 @@ export default function ProfilePage() {
     </div>
   )
 }
+import { characterCount } from '../utils/inputValidation.js'
