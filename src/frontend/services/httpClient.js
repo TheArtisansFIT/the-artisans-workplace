@@ -25,8 +25,6 @@ const API_BASE_URL = (() => {
 // localhost. A request that never settles leaves the UI stuck in a loading state.
 const DEFAULT_TIMEOUT_MS = 30000
 
-console.log(API_BASE_URL)
-
 export class ApiError extends Error {
   constructor(message, status = 0, code = 'request_failed', fields = {}) {
     super(message)
