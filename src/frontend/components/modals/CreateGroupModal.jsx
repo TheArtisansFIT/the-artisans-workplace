@@ -29,11 +29,13 @@ export default function CreateGroupModal() {
     const nextErrors = {}
     if (!values.name.trim()) {
       nextErrors.name = 'Give your group a name.'
-    } else if (values.name.trim().length < 2) {
+    } else if (characterCount(values.name.trim()) < 2) {
       nextErrors.name = 'Use at least 2 characters.'
+    } else if (characterCount(values.name.trim()) > 100) {
+      nextErrors.name = 'Use 100 characters or fewer.'
     }
-    if (values.description.length > 200) {
-      nextErrors.description = 'Keep the description under 200 characters.'
+    if (characterCount(values.description.trim()) > 200) {
+      nextErrors.description = 'Use 200 characters or fewer.'
     }
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) return
@@ -94,7 +96,7 @@ export default function CreateGroupModal() {
             autoFocus
             aria-invalid={Boolean(errors.name) || undefined}
             aria-describedby="group-name-help"
-            maxLength={80}
+            maxLength={100}
           />
         </Field>
 
@@ -102,7 +104,7 @@ export default function CreateGroupModal() {
           label="Description"
           htmlFor="group-description"
           error={errors.description}
-          hint={`${values.description.length}/200 characters`}
+          hint={`${characterCount(values.description.trim())}/200 characters`}
           hintId="group-description-help"
         >
           <textarea
@@ -130,3 +132,4 @@ export default function CreateGroupModal() {
     </Modal>
   )
 }
+import { characterCount } from '../../utils/inputValidation.js'

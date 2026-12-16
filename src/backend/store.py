@@ -10,7 +10,12 @@ from pymongo.errors import DuplicateKeyError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
-from flask import Flask
+from database.expense_shares import expense_share_document
+
+from .errors import ApiError
+from .expense_rules import require_non_payer
+from .access_control import RepaymentNotFound, require_repayment_actor
+from .split_calculator import calculate_shares
 
 
 class DuplicateEmailError(Exception):
@@ -21,20 +26,16 @@ class DuplicateMembershipError(Exception):
     """Raised when a user already has an active membership in a group."""
 
 
+class GroupCapacityError(Exception):
+    """The group has no available membership slots."""
+
+
 class RepaymentStateConflict(Exception):
     """The requested repayment transition is no longer available."""
 
 
 class ExpenseLockedError(Exception):
     """An expense with a repayment report cannot be changed."""
-
-
-class RepaymentNotFound(Exception):
-    """The requested obligation or report does not exist in the group."""
-
-
-class RepaymentForbidden(Exception):
-    """The actor is not the debtor or creditor required for the operation."""
 
 
 class UserStore(Protocol):
@@ -88,7 +89,7 @@ class MemoryUserStore:
 class MongoUserStore:
     """MongoDB-backed user store for the deployed application."""
 
-    def __init__(self, uri: str, database_name: str = "splitnest") -> None:
+    def __init__(self, uri: str | None = None, database_name: str = "splitnest", *, db=None) -> None:
         try:
             from pymongo import MongoClient
             from pymongo.errors import DuplicateKeyError
@@ -100,19 +101,19 @@ class MongoUserStore:
 
         self._duplicate_key_error = DuplicateKeyError
         try:
-            self._client = MongoClient(
-                uri,
-                serverSelectionTimeoutMS=5000,
-                connectTimeoutMS=5000,
-            )
-            self._client.admin.command("ping")
-            self._users = self._client[database_name]["users"]
-            self._users.create_index("email", unique=True)
+            if db is None:
+                self._client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
+                self._client.admin.command("ping")
+                database = self._client[database_name]
+            else:
+                self._client = db.client
+                database = db
+            self._users = database["users"]
         except Exception as exc:
-            if hasattr(self, "_client"):
+            if db is None and hasattr(self, "_client"):
                 self._client.close()
             raise RuntimeError(
-                "Could not connect to MongoDB or prepare the users collection. "
+                "Could not connect to MongoDB or access the users collection. "
                 "Check MONGO_URI, network access, and database credentials."
             ) from exc
 
@@ -216,18 +217,6 @@ class MongoUserStore:
 
 
 
-def build_user_store(app: Flask) -> UserStore:
-    uri = (app.config.get("MONGO_URI") or "").strip()
-    if uri:
-        return MongoUserStore(uri, app.config.get("MONGO_DB_NAME", "splitnest"))
-    if app.testing or app.config.get("USER_STORE") == "memory":
-        return MemoryUserStore()
-    raise RuntimeError(
-        "MongoDB is not configured. Set MONGO_URI (or MONGO_URI) to persist "
-        "accounts, or explicitly set USER_STORE=memory for temporary local data."
-    )
-
-
 class GroupStore(Protocol):
     def create_group(
         self,
@@ -248,7 +237,9 @@ class GroupStore(Protocol):
 
     def list_active_memberships(self, group_id: str) -> list[dict[str, Any]]: ...
 
-    def create_membership(self, membership: dict[str, Any]) -> None: ...
+    def create_membership(
+        self, membership: dict[str, Any], *, enforce_capacity: bool = False
+    ) -> None: ...
 
 
 class MemoryGroupStore:
@@ -311,7 +302,9 @@ class MemoryGroupStore:
             ]
         return _sort_memberships(memberships)
 
-    def create_membership(self, membership: dict[str, Any]) -> None:
+    def create_membership(
+        self, membership: dict[str, Any], *, enforce_capacity: bool = False
+    ) -> None:
         with self._lock:
             if membership["status"] == "Active" and any(
                 existing["groupId"] == membership["groupId"]
@@ -320,7 +313,32 @@ class MemoryGroupStore:
                 for existing in self._memberships.values()
             ):
                 raise DuplicateMembershipError
+            if enforce_capacity:
+                group_id = membership["groupId"]
+                if len(self.list_active_memberships(group_id)) >= self._groups[group_id]["maxMember"]:
+                    raise GroupCapacityError
             self._memberships[membership["id"]] = dict(membership)
+
+    def remove_membership(
+        self, group_id: str, user_id: str, status: str = "Left"
+    ) -> bool:
+        """Deactivate a membership. Soft-deletes so the audit trail is kept.
+
+        ``status`` is ``"Left"`` when the member leaves themselves and
+        ``"Removed"`` when an organizer removes another member, matching the
+        membership status enum.
+        """
+        with self._lock:
+            for membership_id, membership in list(self._memberships.items()):
+                if (
+                    membership["groupId"] == group_id
+                    and membership["userId"] == user_id
+                    and membership["status"] == "Active"
+                ):
+                    membership["status"] = status
+                    self._memberships[membership_id] = dict(membership)
+                    return True
+        return False
 
 
 def _sort_memberships(
@@ -354,10 +372,10 @@ def _iso_timestamp(value: Any) -> str:
 class MongoGroupStore:
     """MongoDB-backed group store for the deployed application."""
 
-    def __init__(self, uri: str, database_name: str = "splitnest") -> None:
+    def __init__(self, uri: str | None = None, database_name: str = "splitnest", *, db=None) -> None:
         try:
             from pymongo import MongoClient
-            from pymongo.errors import DuplicateKeyError, OperationFailure
+            from pymongo.errors import DuplicateKeyError
         except ImportError as exc:  # pragma: no cover - depends on deployment setup
             raise RuntimeError(
                 "MONGO_URI is set but pymongo is not installed. "
@@ -366,60 +384,23 @@ class MongoGroupStore:
 
         self._duplicate_key_error = DuplicateKeyError
         try:
-            self._client = MongoClient(
-                uri,
-                serverSelectionTimeoutMS=5000,
-                connectTimeoutMS=5000,
-            )
-            self._client.admin.command("ping")
-            database = self._client[database_name]
+            if db is None:
+                self._client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
+                self._client.admin.command("ping")
+                database = self._client[database_name]
+            else:
+                self._client = db.client
+                database = db
             self._groups = database["groups"]
             self._memberships = database["group_memberships"]
             self._invitations = database["group_invitations"]
-
-            self._groups.create_index("creator_id")
-            self._ensure_index(
-                self._memberships,
-                [("group_id", 1), ("user_id", 1)],
-                name="uniq_active_membership",
-                error_type=OperationFailure,
-                unique=True,
-                partialFilterExpression={"status": "Active"},
-            )
-            self._memberships.create_index("user_id")
-            self._invitations.create_index("join_code", unique=True)
-            self._invitations.create_index("group_id", unique=True)
         except Exception as exc:
-            if hasattr(self, "_client"):
+            if db is None and hasattr(self, "_client"):
                 self._client.close()
             raise RuntimeError(
-                "Could not connect to MongoDB or prepare the group collections. "
+                "Could not connect to MongoDB or access the group collections. "
                 "Check MONGO_URI, network access, and database credentials."
             ) from exc
-
-    @staticmethod
-    def _ensure_index(
-        collection: Any,
-        keys: Any,
-        *,
-        name: str,
-        error_type: type[Exception],
-        **options: Any,
-    ) -> None:
-        """Create an index, replacing legacy same-key indexes with other options."""
-        wanted = keys if isinstance(keys, list) else [(keys, 1)]
-        for existing_name, spec in collection.index_information().items():
-            if existing_name in {"_id_", name}:
-                continue
-            if spec.get("key") == wanted:
-                collection.drop_index(existing_name)
-        try:
-            collection.create_index(keys, name=name, **options)
-        except error_type as exc:
-            if getattr(exc, "code", None) not in {85, 86}:
-                raise
-            collection.drop_index(name)
-            collection.create_index(keys, name=name, **options)
 
     @staticmethod
     def _to_group(document: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -553,13 +534,50 @@ class MongoGroupStore:
         ]
         return _sort_memberships(memberships)
 
-    def create_membership(self, membership: dict[str, Any]) -> None:
-        try:
-            self._memberships.insert_one(
-                self._to_membership_document(membership)
+    def create_membership(
+        self, membership: dict[str, Any], *, enforce_capacity: bool = False
+    ) -> None:
+        document = self._to_membership_document(membership)
+
+        def admit(session):
+            # Write the same group document on every admission so concurrent
+            # transactions cannot both claim a slot from the same snapshot.
+            group_id = document["group_id"]
+            group = self._groups.find_one_and_update(
+                {"_id": group_id}, {"$inc": {"membership_revision": 1}}, session=session
             )
+            if group is None:
+                raise KeyError(group_id)
+            active = {"group_id": group_id, "status": "Active"}
+            if self._memberships.find_one({**active, "user_id": document["user_id"]}, session=session):
+                raise DuplicateMembershipError
+            if self._memberships.count_documents(active, session=session) >= group["max_member"]:
+                raise GroupCapacityError
+            self._memberships.insert_one(document, session=session)
+
+        try:
+            if enforce_capacity:
+                with self._client.start_session() as session:
+                    session.with_transaction(admit, write_concern=WriteConcern("majority"))
+            else:
+                self._memberships.insert_one(document)
         except self._duplicate_key_error as exc:
             raise DuplicateMembershipError from exc
+
+    def remove_membership(
+        self, group_id: str, user_id: str, status: str = "Left"
+    ) -> bool:
+        """Deactivate a membership. Soft-deletes so the audit trail is kept.
+
+        ``status`` is ``"Left"`` when the member leaves themselves and
+        ``"Removed"`` when an organizer removes another member, matching the
+        membership status enum and the collection validator.
+        """
+        result = self._memberships.update_one(
+            {"group_id": group_id, "user_id": user_id, "status": "Active"},
+            {"$set": {"status": status}},
+        )
+        return result.modified_count > 0
 
 
 ExpenseSnapshot = tuple[dict[str, Any], list[dict[str, Any]]]
@@ -569,8 +587,7 @@ class ExpenseStore(Protocol):
     def create_expense(
         self,
         expense: dict[str, Any],
-        obligations: list[dict[str, Any]],
-    ) -> None: ...
+    ) -> ExpenseSnapshot: ...
 
     def find_expense(self, expense_id: str) -> dict[str, Any] | None: ...
 
@@ -588,6 +605,8 @@ class ExpenseStore(Protocol):
 
     def delete_expense(self, expense_id: str) -> bool: ...
 
+    def find_debt_for_group(self, group_id: str, obligation_id: str) -> dict | None: ...
+
     def list_debts_for_member(self, group_id: str, actor_id: str) -> list[dict]: ...
 
     def has_reports_for_expense(self, expense_id: str) -> bool: ...
@@ -597,15 +616,14 @@ class ExpenseStore(Protocol):
     ) -> tuple[dict, dict]: ...
 
     def decide_repayment_report(
-        self, group_id: str, actor_id: str, report_id: str, decision: str, decided_at: str
+        self,
+        group_id: str,
+        actor_id: str,
+        report_id: str,
+        decision: str,
+        decided_at: str,
+        rejection_reason: str | None = None,
     ) -> tuple[dict, dict]: ...
-
-
-def _require_repayment_actor(expense, debt, group_id, actor_id, role):
-    if expense is None or debt is None or expense["groupId"] != group_id:
-        raise RepaymentNotFound
-    if debt[role] != actor_id:
-        raise RepaymentForbidden
 
 
 def _report_key(record):
@@ -632,21 +650,6 @@ def _debt_rows(debts, reports):
     return rows
 
 
-def _split_shares(amount: int, participant_ids: list[str]) -> dict[str, int]:
-    """Split a whole-VND amount equally, distributing leftover dong one by one
-    in participant order, matching the frontend split rules."""
-    total = max(0, int(amount))
-    ids = list(dict.fromkeys(participant_ids))
-    if not ids:
-        return {}
-    base = total // len(ids)
-    remainder = total % len(ids)
-    return {
-        member_id: base + (1 if index < remainder else 0)
-        for index, member_id in enumerate(ids)
-    }
-
-
 def _build_obligations(
     expense: dict[str, Any], shares: dict[str, int], now_iso: str
 ) -> list[dict[str, Any]]:
@@ -654,10 +657,9 @@ def _build_obligations(
 
     paid_by = expense["paidBy"]
     obligations: list[dict[str, Any]] = []
-    for member_id in expense["participantIds"]:
+    for member_id, share in shares.items():
         if member_id == paid_by:
             continue
-        share = shares.get(member_id, 0)
         obligations.append(
             {
                 "id": f"obg_{secrets.token_hex(8)}",
@@ -672,6 +674,15 @@ def _build_obligations(
     return obligations
 
 
+def _allocate_expense(expense: dict[str, Any]) -> ExpenseSnapshot:
+    require_non_payer(expense["paidBy"], expense["participantIds"])
+    shares = calculate_shares(expense["amount"], expense["participantIds"])
+    return (
+        {**expense, "shares": [{"participantId": member, "amount": amount} for member, amount in shares.items()]},
+        _build_obligations(expense, shares, expense["createdAt"]),
+    )
+
+
 class MemoryExpenseStore:
     """Thread-safe expense store used for local development and tests."""
 
@@ -684,29 +695,35 @@ class MemoryExpenseStore:
     def create_expense(
         self,
         expense: dict[str, Any],
-        obligations: list[dict[str, Any]],
-    ) -> None:
+    ) -> ExpenseSnapshot:
         with self._lock:
-            self._expenses[expense["id"]] = dict(expense)
+            expense, obligations = _allocate_expense(expense)
+            self._expenses[expense["id"]] = self._copy_expense(expense)
             for obligation in obligations:
                 self._obligations[obligation["id"]] = dict(obligation)
+            return expense, obligations
+
+    @staticmethod
+    def _copy_expense(expense):
+        return {**expense, "participantIds": list(expense["participantIds"]),
+                "shares": [dict(share) for share in expense["shares"]]}
 
     def find_expense(self, expense_id: str) -> dict[str, Any] | None:
         with self._lock:
             expense = self._expenses.get(expense_id)
-            return dict(expense) if expense else None
+            return self._copy_expense(expense) if expense else None
 
     def find_expense_with_obligations(self, expense_id: str) -> ExpenseSnapshot | None:
         with self._lock:
             expense = self._expenses.get(expense_id)
             if expense is None:
                 return None
-            return dict(expense), self.list_obligations_for_expense(expense_id)
+            return self._copy_expense(expense), self.list_obligations_for_expense(expense_id)
 
     def list_expenses(self, group_id: str) -> list[dict[str, Any]]:
         with self._lock:
             expenses = [
-                dict(expense)
+                self._copy_expense(expense)
                 for expense in self._expenses.values()
                 if expense["groupId"] == group_id
             ]
@@ -733,13 +750,9 @@ class MemoryExpenseStore:
             if expense is None:
                 return None
             self._require_unlocked(expense)
-            expense = {**expense, **changes}
-            obligations = _build_obligations(
-                expense, _split_shares(expense["amount"], expense["participantIds"]),
-                expense["createdAt"],
-            )
+            expense, obligations = _allocate_expense({**expense, **changes})
 
-            self._expenses[expense_id] = expense
+            self._expenses[expense_id] = self._copy_expense(expense)
             self._obligations = {
                 oid: obligation
                 for oid, obligation in self._obligations.items()
@@ -747,7 +760,7 @@ class MemoryExpenseStore:
             }
             for obligation in obligations:
                 self._obligations[obligation["id"]] = dict(obligation)
-            return dict(expense), obligations
+            return expense, obligations
 
     def delete_expense(self, expense_id: str) -> bool:
         with self._lock:
@@ -771,6 +784,16 @@ class MemoryExpenseStore:
         if expense.get("locked") or self.has_reports_for_expense(expense["id"]):
             raise ExpenseLockedError
 
+    def find_debt_for_group(self, group_id: str, obligation_id: str) -> dict | None:
+        with self._lock:
+            debt = self._obligations.get(obligation_id)
+            if debt is None:
+                return None
+            expense = self._expenses.get(debt["expenseId"])
+            if expense is None or expense["groupId"] != group_id:
+                return None
+            return dict(debt)
+
     def list_debts_for_member(self, group_id, actor_id):
         with self._lock:
             debts = [
@@ -785,7 +808,7 @@ class MemoryExpenseStore:
         with self._lock:
             debt = self._obligations.get(obligation_id)
             expense = self._expenses.get(debt["expenseId"]) if debt else None
-            _require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
+            require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
             if debt["status"] != "unpaid" or any(
                 r["status"] == "pending" and _report_key(r) == _report_key(debt)
                 for r in self._reports.values()
@@ -806,40 +829,25 @@ class MemoryExpenseStore:
             self._expenses[expense["id"]] = {**expense, "locked": True}
             return dict(report), dict(debt)
 
-    def decide_repayment_report(self, group_id, actor_id, report_id, decision, decided_at):
+    def decide_repayment_report(
+        self, group_id, actor_id, report_id, decision, decided_at, rejection_reason=None
+    ):
         with self._lock:
             report = self._reports.get(report_id)
             expense = self._expenses.get(report["expenseId"]) if report else None
             debt = next((d for d in self._obligations.values()
                          if report and _report_key(d) == _report_key(report)), None)
-            _require_repayment_actor(expense, debt, group_id, actor_id, "creditorId")
+            require_repayment_actor(expense, debt, group_id, actor_id, "creditorId")
             if report["status"] != "pending" or debt["status"] != "pending":
                 raise RepaymentStateConflict
-            report = {**report, "status": decision, "decidedAt": decided_at}
+            updated_report = {**report, "status": decision, "decidedAt": decided_at}
+            if decision == "rejected" and rejection_reason:
+                updated_report["rejectionReason"] = rejection_reason
+            report = updated_report
             debt = {**debt, "status": _DECISION_DEBT_STATUS[decision]}
             self._reports[report_id] = report
             self._obligations[debt["id"]] = debt
             return dict(report), dict(debt)
-
-
-def build_group_store(app: Flask) -> GroupStore:
-    uri = (app.config.get("MONGO_URI") or "").strip()
-    if uri:
-        try:
-            return MongoGroupStore(uri, app.config.get("MONGO_DB_NAME", "splitnest"))
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(
-                "Could not initialize the MongoDB group store. "
-                "Check MONGO_URI, network access, and database credentials."
-            ) from exc
-    if app.testing or app.config.get("USER_STORE") == "memory":
-        return MemoryGroupStore()
-    raise RuntimeError(
-        "MongoDB is not configured. Set MONGO_URI (or MONGO_URI) to persist "
-        "groups, or explicitly set USER_STORE=memory for temporary local data."
-    )
 
 
 # API obligation status <-> database status (AGENTS.md obligation enums).
@@ -856,27 +864,14 @@ _PENDING_REPORT_INDEX = "uniq_pending_repayment_report"
 
 
 class MongoExpenseStore:
-    """MongoDB-backed expense store for the deployed application.
+    """MongoDB-backed expense store using the configured database."""
 
-    Reuses the existing database connection from ``database.connection``
-    instead of creating a new MongoClient.
-    """
-
-    def __init__(self, db=None) -> None:
-        if db is None:
-            from database.connection import db as configured_db
-
-            db = configured_db
+    def __init__(self, db) -> None:
         self._client = db.client
         self._expenses = db["expenses"]
+        self._shares = db["expense_shares"]
         self._obligations = db["repayment_obligations"]
         self._reports = db["repayment_reports"]
-        self._expenses.create_index([("group_id", 1), ("created_at", 1)])
-        self._expenses.create_index("creator_id")
-        self._obligations.create_index(
-            [("expense_id", 1), ("debtor_id", 1)], unique=True
-        )
-        self._obligations.create_index([("debtor_id", 1), ("status", 1)])
 
     @staticmethod
     def _to_expense(document: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -942,13 +937,38 @@ class MongoExpenseStore:
     def create_expense(
         self,
         expense: dict[str, Any],
-        obligations: list[dict[str, Any]],
-    ) -> None:
+    ) -> ExpenseSnapshot:
+        expense, obligations = _allocate_expense(expense)
+
         def write(session):
             self._expenses.insert_one(self._to_expense_document(expense), session=session)
+            self._insert_shares(expense, session)
             self._insert_obligations(obligations, session)
+            return expense, obligations
 
-        self._transaction(write)
+        return self._transaction(write)
+
+    def _insert_shares(self, expense, session):
+        self._shares.insert_many(
+            [expense_share_document(expense["id"], share["participantId"], share["amount"])
+             for share in expense["shares"]], session=session,
+        )
+
+    def _attach_shares(self, expenses, session):
+        if not expenses:
+            return
+        by_id = {expense["id"]: expense for expense in expenses}
+        for expense in expenses:
+            expense["shares"] = []
+        for row in self._shares.find({"expense_id": {"$in": list(by_id)}}, session=session):
+            by_id[row["expense_id"]]["shares"].append(
+                {"participantId": row["participant_id"], "amount": int(row["share_amount"])}
+            )
+        for expense in expenses:
+            expense["shares"].sort(key=lambda share: share["participantId"])
+            if ({share["participantId"] for share in expense["shares"]} != set(expense["participantIds"])
+                    or sum(share["amount"] for share in expense["shares"]) != expense["amount"]):
+                raise ApiError(503, "Expense shares are unavailable.", "database_unavailable")
 
     def _transaction(self, operation):
         with self._client.start_session() as session:
@@ -970,17 +990,20 @@ class MongoExpenseStore:
             expense = self._to_expense(self._expenses.find_one({"_id": expense_id}, session=session))
             if expense is None:
                 return None
+            self._attach_shares([expense], session)
             return expense, self.list_obligations_for_expense(expense_id, session=session)
 
         return self._transaction(read)
 
     def list_expenses(self, group_id: str) -> list[dict[str, Any]]:
-        return [
-            self._to_expense(document)
-            for document in self._expenses.find(
-                {"group_id": group_id}
-            ).sort("created_at", -1)
-        ]
+        def read(session):
+            expenses = [self._to_expense(document) for document in self._expenses.find(
+                {"group_id": group_id}, session=session,
+            ).sort("created_at", -1)]
+            self._attach_shares(expenses, session)
+            return expenses
+
+        return self._transaction(read)
 
     def list_obligations_for_expense(
         self, expense_id: str, *, session=None
@@ -997,7 +1020,7 @@ class MongoExpenseStore:
             expense = self._find_unlocked_expense(expense_id, session)
             if expense is None:
                 return None
-            updated = {**expense, **changes}
+            updated, obligations = _allocate_expense({**expense, **changes})
             document = self._to_expense_document(updated)
             document.pop("_id")
             result = self._expenses.update_one(
@@ -1007,10 +1030,8 @@ class MongoExpenseStore:
             if result.matched_count != 1:
                 raise ExpenseLockedError
             self._obligations.delete_many({"expense_id": expense_id}, session=session)
-            obligations = _build_obligations(
-                updated, _split_shares(updated["amount"], updated["participantIds"]),
-                updated["createdAt"],
-            )
+            self._shares.delete_many({"expense_id": expense_id}, session=session)
+            self._insert_shares(updated, session)
             self._insert_obligations(obligations, session)
             return updated, obligations
 
@@ -1026,6 +1047,7 @@ class MongoExpenseStore:
             if result.deleted_count != 1:
                 raise ExpenseLockedError
             self._obligations.delete_many({"expense_id": expense_id}, session=session)
+            self._shares.delete_many({"expense_id": expense_id}, session=session)
             return True
 
         return self._transaction(write)
@@ -1043,13 +1065,16 @@ class MongoExpenseStore:
 
     @staticmethod
     def _to_report(document):
-        return {
+        report = {
             "id": document["_id"], "expenseId": document["expense_id"],
             "debtorId": document["debtor_id"],
             "status": _REPORT_STATUS_FROM_DB[document["status"]],
             "createdAt": _iso_timestamp(document["created_at"]),
             "decidedAt": _iso_timestamp(document["decided_at"]) if document.get("decided_at") else None,
         }
+        if document.get("rejection_reason"):
+            report["rejectionReason"] = document["rejection_reason"]
+        return report
 
     @staticmethod
     def _to_report_document(report):
@@ -1060,7 +1085,19 @@ class MongoExpenseStore:
         }
         if report.get("decidedAt"):
             document["decided_at"] = _parse_timestamp(report["decidedAt"])
+        if report.get("rejectionReason"):
+            document["rejection_reason"] = report["rejectionReason"]
         return document
+
+    def find_debt_for_group(self, group_id: str, obligation_id: str) -> dict | None:
+        def read(session):
+            debt = self._to_obligation(self._obligations.find_one({"_id": obligation_id}, session=session))
+            expense = self._repayment_expense(debt, session)
+            if debt is None or expense is None or expense["groupId"] != group_id:
+                return None
+            return debt
+
+        return self._transaction(read)
 
     def list_debts_for_member(self, group_id, actor_id):
         def read(session):
@@ -1090,7 +1127,7 @@ class MongoExpenseStore:
         def write(session):
             debt = self._to_obligation(self._obligations.find_one({"_id": obligation_id}, session=session))
             expense = self._repayment_expense(debt, session)
-            _require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
+            require_repayment_actor(expense, debt, group_id, actor_id, "debtorId")
             pair = {"expense_id": debt["expenseId"], "debtor_id": actor_id}
             if debt["status"] != "unpaid" or self._reports.find_one(
                 {**pair, "status": "Pending"}, session=session
@@ -1118,7 +1155,9 @@ class MongoExpenseStore:
                 raise RepaymentStateConflict from exc
             raise
 
-    def decide_repayment_report(self, group_id, actor_id, report_id, decision, decided_at):
+    def decide_repayment_report(
+        self, group_id, actor_id, report_id, decision, decided_at, rejection_reason=None
+    ):
         def write(session):
             document = self._reports.find_one({"_id": report_id}, session=session)
             if document is None:
@@ -1126,12 +1165,14 @@ class MongoExpenseStore:
             debt = self._to_obligation(self._obligations.find_one({
                 "expense_id": document["expense_id"], "debtor_id": document["debtor_id"],
             }, session=session))
-            _require_repayment_actor(self._repayment_expense(debt, session), debt,
+            require_repayment_actor(self._repayment_expense(debt, session), debt,
                                      group_id, actor_id, "creditorId")
             if document["status"] != "Pending" or debt["status"] != "pending":
                 raise RepaymentStateConflict
             changes = {"status": _REPORT_STATUS_TO_DB[decision],
                        "decided_at": _parse_timestamp(decided_at)}
+            if decision == "rejected" and rejection_reason:
+                changes["rejection_reason"] = rejection_reason
             result = self._reports.update_one(
                 {"_id": report_id, "status": "Pending"}, {"$set": changes}, session=session
             )
@@ -1155,23 +1196,3 @@ class MongoExpenseStore:
         )
         if result.matched_count != 1:
             raise RepaymentStateConflict
-
-
-def build_expense_store(app: Flask) -> ExpenseStore:
-    uri = (app.config.get("MONGO_URI") or "").strip()
-    if uri:
-        try:
-            return MongoExpenseStore()
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(
-                "Could not initialize the MongoDB expense store. "
-                "Check MONGO_URI, network access, and database credentials."
-            ) from exc
-    if app.testing or app.config.get("USER_STORE") == "memory":
-        return MemoryExpenseStore()
-    raise RuntimeError(
-        "MongoDB is not configured. Set MONGO_URI (or MONGO_URI) to persist "
-        "expenses, or explicitly set USER_STORE=memory for temporary local data."
-    )

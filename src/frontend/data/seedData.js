@@ -97,12 +97,6 @@ export const invitedGroups = [
   },
 ]
 
-export const inviteTokenLookup = {
-  Xk3p9Qa2: 'dalat-2026',
-  'P3b-join': 'phong-3b',
-  HoiAn2026: 'hoi-an-2026',
-}
-
 export const initialExpenses = [
   {
     id: 'exp-dinner',

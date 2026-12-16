@@ -31,3 +31,15 @@ def test_reference_id_fields_use_string_ids() -> None:
                 assert rule["bsonType"] == "string", (
                     f"{validator_name}.{field} must use bsonType 'string'"
                 )
+
+
+def test_expenses_shares_and_obligations_use_bounded_bson_longs():
+    schema = load_collection_module()
+    for validator, field, minimum in (
+        (schema.expenses_validator, "total_amount", 1),
+        (schema.expense_shares_validator, "share_amount", 0),
+        (schema.repayment_obligations_validator, "share_amount", 0),
+    ):
+        assert validator["properties"][field] == {
+            "bsonType": "long", "minimum": minimum, "maximum": 1_000_000_000,
+        }

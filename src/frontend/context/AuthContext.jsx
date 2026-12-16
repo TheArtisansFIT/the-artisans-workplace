@@ -12,7 +12,11 @@ const AuthContext = createContext(null)
 function readStoredUser() {
   try {
     const value = localStorage.getItem(STORAGE_KEY)
-    return value ? JSON.parse(value) : null
+    if (!value) return null
+    const stored = JSON.parse(value)
+    const identity = toSessionUser(stored)
+    if (Object.keys(stored).some((key) => !Object.hasOwn(identity, key))) writeStoredUser(identity)
+    return identity
   } catch {
     return null
   }
@@ -45,13 +49,10 @@ function readInitialSession() {
 function toSessionUser(user) {
   return {
     id: user.id,
-    name: user.displayName,
+    name: user.displayName ?? user.name,
     displayName: user.displayName,
     email: user.email,
     memberSince: user.memberSince,
-    bankName: user.bankName ?? null,
-    accountNumber: user.accountNumber ?? null,
-    accountHolder: user.accountHolder ?? null,
   }
 }
 
@@ -136,19 +137,6 @@ export function AuthProvider({ children }) {
     clearSession()
   }, [clearSession])
 
-  const saveBankDetails = useCallback(
-    async (bankDetails) => {
-      const payload = await authService.saveBankDetails(bankDetails)
-      return updateUser(payload.user)
-    },
-    [updateUser],
-  )
-
-  const removeBankDetails = useCallback(async () => {
-    const payload = await authService.removeBankDetails()
-    return updateUser(payload.user)
-  }, [updateUser])
-
   const value = useMemo(
     () => ({
       user,
@@ -157,8 +145,6 @@ export function AuthProvider({ children }) {
       login,
       register,
       logout,
-      saveBankDetails,
-      removeBankDetails,
     }),
     [
       user,
@@ -166,8 +152,6 @@ export function AuthProvider({ children }) {
       login,
       register,
       logout,
-      saveBankDetails,
-      removeBankDetails,
     ],
   )
 

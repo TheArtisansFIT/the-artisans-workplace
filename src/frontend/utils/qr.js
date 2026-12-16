@@ -1,3 +1,5 @@
+import QRCode from 'qrcode'
+
 const SIZE = 21
 
 function hashString(value) {
@@ -42,20 +44,32 @@ export function buildQrMatrix(value) {
   })
 }
 
-export function downloadQrSvg(value, filename = 'splitnest-qr.svg') {
-  const cells = buildQrMatrix(value)
+export function buildRealQr(value) {
+  const text = String(value || 'SplitNest')
+  const qr = QRCode.create(text, { errorCorrectionLevel: 'M' })
+  const size = qr.modules.size
+  const cells = Array.from({ length: size * size }, (_, index) => Boolean(qr.modules.data[index]))
+  return { size, cells }
+}
+
+export function buildQrSvg(value) {
+  const { size, cells } = buildRealQr(value)
   const quiet = 2
-  const total = SIZE + quiet * 2
+  const total = size + quiet * 2
   const rects = cells
     .map((dark, index) => {
       if (!dark) return ''
-      const row = Math.floor(index / SIZE) + quiet
-      const col = (index % SIZE) + quiet
+      const row = Math.floor(index / size) + quiet
+      const col = (index % size) + quiet
       return `<rect x="${col}" y="${row}" width="1" height="1" fill="#2c2536"/>`
     })
     .join('')
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="512" height="512"><rect width="${total}" height="${total}" fill="#ffffff"/>${rects}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="512" height="512"><rect width="${total}" height="${total}" fill="#ffffff"/>${rects}</svg>`
+}
+
+export function downloadQrSvg(value, filename = 'splitnest-qr.svg') {
+  const svg = buildQrSvg(value)
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')

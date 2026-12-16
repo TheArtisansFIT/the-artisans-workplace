@@ -20,7 +20,8 @@ export default function AppShell() {
 
   const myGroups = groups.filter((group) => group.memberIds.includes(currentUserId))
   const activeGroup = myGroups[0]
-  const activeGroupId = activeGroup?.id ?? 'dalat-2026'
+  const groupBase = activeGroup ? `/groups/${activeGroup.id}` : '/groups'
+  const activeGroupId = activeGroup?.id
   const tab = new URLSearchParams(location.search).get('tab')
   const isGroupPath = location.pathname.startsWith('/groups/')
   const isExpensePath = isGroupPath && location.pathname.includes('/expenses')
@@ -86,14 +87,14 @@ export default function AppShell() {
             <span>My groups</span>
           </NavLink>
           <NavLink
-            to={`/groups/${activeGroupId}?tab=expenses`}
+            to={`${groupBase}?tab=expenses`}
             className={navClass(isExpensesPage)}
           >
             <ReceiptText aria-hidden="true" />
             <span>Expenses</span>
           </NavLink>
           <NavLink
-            to={`/groups/${activeGroupId}?tab=debts`}
+            to={`${groupBase}?tab=debts`}
             className={navClass(isDebtsPage)}
           >
             <Wallet aria-hidden="true" />

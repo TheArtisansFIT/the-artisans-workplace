@@ -3,9 +3,13 @@ import { useAuth } from './AuthContext.jsx'
 import {
   addMember,
   createGroupInApi,
+  fetchGroupMembers,
   findGroup,
+  isApiGroup,
+  joinApiInvitation,
   listInitialGroups,
   removeMember,
+  removeMemberFromApi,
 } from '../services/groupService.js'
 import { buildProfile } from '../services/profileService.js'
 import {
@@ -20,24 +24,42 @@ import {
 } from '../services/expenseService.js'
 import {
   confirmRepayment as confirmDebtRepayment,
+  decideRepayment,
+  fetchGroupDebts,
   listInitialDebts,
   rejectRepayment as rejectDebtRepayment,
   reportRepayment as reportDebtRepayment,
+  submitRepayment,
 } from '../services/debtService.js'
 import { CURRENT_USER_ID } from '../services/memberService.js'
 import { readStoredData, writeStoredData } from '../services/storage.js'
 
 const DataContext = createContext(null)
+const EMPTY_GROUPS = {}
 
 export function DataProvider({ children }) {
-  const { user, saveBankDetails, removeBankDetails } = useAuth()
+  const { user } = useAuth()
   const stored = useMemo(readStoredData, [])
-  const [groups, setGroups] = useState(() => stored?.groups ?? listInitialGroups())
-  const [expenses, setExpenses] = useState(() => stored?.expenses ?? listInitialExpenses())
-  const [debts, setDebts] = useState(() => stored?.debts ?? listInitialDebts())
+  const [storedGroups, setGroups] = useState(() => stored?.groups ?? listInitialGroups())
+  const groups = useMemo(() => storedGroups.filter((group) => (
+    !isApiGroup(group) || (user?.id && group.memberIds.includes(user.id))
+  )), [storedGroups, user?.id])
+  const apiGroupIds = useMemo(() => new Set(groups.filter(isApiGroup).map((group) => group.id)), [groups])
+  const isLocalRow = (row) => !isApiGroup(findGroup(storedGroups, row.groupId) ?? { id: row.groupId })
+  const [localExpenses, setExpenses] = useState(() => (stored?.expenses ?? listInitialExpenses()).filter(isLocalRow))
+  const [localDebts, setDebts] = useState(() => (stored?.debts ?? listInitialDebts()).filter(isLocalRow))
   const profile = useMemo(() => buildProfile(user), [user])
   const currentUserId = user?.id ?? CURRENT_USER_ID
-  const [apiGroupIds, setApiGroupIds] = useState(new Set())
+  const [apiData, setApiData] = useState({})
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const requestVersion = useRef(0)
+  const refreshApiGroups = useCallback(() => {
+    requestVersion.current += 1
+    setRefreshVersion((version) => version + 1)
+  }, [])
+  const apiGroups = apiData[user?.id] ?? EMPTY_GROUPS
+  const expenses = useMemo(() => [...localExpenses, ...Object.values(apiGroups).flatMap((group) => group.expenses ?? [])], [localExpenses, apiGroups])
+  const debts = useMemo(() => [...localDebts, ...Object.values(apiGroups).flatMap((group) => group.debts ?? [])], [localDebts, apiGroups])
 
   // Remember what is already in storage so mounting the provider does not
   // rewrite the same payload (for example on every page reload).
@@ -50,69 +72,97 @@ export function DataProvider({ children }) {
   useEffect(() => {
     const previous = lastSaved.current
     if (
-      previous.groups === groups &&
-      previous.expenses === expenses &&
-      previous.debts === debts
+      previous.groups === storedGroups &&
+      previous.expenses === localExpenses &&
+      previous.debts === localDebts
     ) {
       return
     }
 
     // Only changed/new records are written; removed records are deleted.
-    writeStoredData({ groups, expenses, debts }, previous)
-    lastSaved.current = { groups, expenses, debts }
-  }, [groups, expenses, debts])
+    const payload = { groups: storedGroups, expenses: localExpenses, debts: localDebts }
+    writeStoredData(payload, previous)
+    lastSaved.current = payload
+  }, [storedGroups, localExpenses, localDebts])
+
+  const setApiGroupData = useCallback((userId, groupId, update) => {
+    setApiData((current) => {
+      const userGroups = current[userId] ?? {}
+      return { ...current, [userId]: { ...userGroups, [groupId]: update(userGroups[groupId] ?? {}) } }
+    })
+  }, [])
 
   useEffect(() => {
-    if (!user?.id || groups.length === 0) return undefined
-
+    if (!user?.id) return undefined
+    const userId = user.id
+    const version = requestVersion.current
     let active = true
-    const apiGroups = groups.filter((group) => apiGroupIds.has(group.id))
-    Promise.all(
-      apiGroups.map(async (group) => {
-        try {
-          return { groupId: group.id, expenses: await fetchGroupExpenses(group.id) }
-        } catch {
-          return null
-        }
-      }),
-    ).then((results) => {
-      if (!active) return
-      const available = results.filter(Boolean)
-      if (available.length === 0) return
-
-      const loadedExpenses = available.flatMap(({ expenses: groupExpenses }) => groupExpenses)
-      const loadedGroupIds = new Set(available.map(({ groupId }) => groupId))
-      setExpenses((current) => [
-        ...loadedExpenses,
-        ...current.filter((expense) => !loadedGroupIds.has(expense.groupId)),
-      ])
-      setDebts((current) => [
-        ...loadedExpenses.flatMap((expense) => debtsFromExpense(expense)),
-        ...current.filter((debt) => !loadedGroupIds.has(debt.groupId)),
-      ])
-    })
-
+    const isCurrent = () => active && version === requestVersion.current
+    for (const groupId of apiGroupIds) {
+      Promise.all([fetchGroupExpenses(groupId), fetchGroupDebts(groupId), fetchGroupMembers(groupId)])
+        .then(([groupExpenses, groupDebts, members]) => {
+          if (isCurrent()) setApiGroupData(userId, groupId, () => ({ expenses: groupExpenses, debts: groupDebts, members, memberIds: members.map((member) => member.id) }))
+        })
+        .catch((error) => {
+          if (isCurrent()) setApiGroupData(userId, groupId, (current) => (
+            error.status === 401 || error.status === 403 || error.status === 404
+              ? { error: error.message }
+              : { ...current, error: error.message }
+          ))
+        })
+    }
     return () => {
       active = false
     }
-  }, [groups, user?.id, apiGroupIds])
+  }, [user?.id, apiGroupIds, refreshVersion, setApiGroupData])
+
+  // Keep API debts fresh so a repayment report submitted by another member
+  // appears (pending panel + badge) without a manual reload.
+  useEffect(() => {
+    if (!user?.id || apiGroupIds.size === 0) return undefined
+    const refresh = () => refreshApiGroups()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    const timer = window.setInterval(refresh, 15000)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [user?.id, apiGroupIds, refreshApiGroups])
 
   const getGroup = useCallback(
-    (groupId) => findGroup(groups, groupId),
-    [groups],
+    (groupId) => {
+      const group = findGroup(groups, groupId)
+      const data = apiGroups[groupId]
+      return group && data?.memberIds ? { ...group, memberIds: data.memberIds, members: data.members } : group
+    },
+    [groups, apiGroups],
   )
 
   const getGroupMembers = useCallback(
-    (groupId) => findGroup(groups, groupId)?.memberIds ?? [],
-    [groups],
+    (groupId) => getGroup(groupId)?.memberIds ?? [],
+    [getGroup],
   )
 
   const createGroup = useCallback(
     async ({ name, description }) => {
       const group = await createGroupInApi({ name, description })
       setGroups((current) => [...current, group])
-      setApiGroupIds((current) => new Set(current).add(group.id))
       return group
+    },
+    [],
+  )
+
+  // Add a group that already exists on the backend (for example after joining
+  // through an invitation link) so the group workspace opens and its expenses
+  // are fetched from the API like any other API-backed group.
+  const addGroup = useCallback(
+    (group) => {
+      setGroups((current) => [...current, group])
     },
     [],
   )
@@ -122,8 +172,11 @@ export function DataProvider({ children }) {
       const isApiGroup = apiGroupIds.has(groupId)
       if (isApiGroup) {
         const expense = await saveExpense(groupId, values)
-        setExpenses((current) => [expense, ...current])
-        setDebts((current) => [...debtsFromExpense(expense), ...current])
+        setApiGroupData(currentUserId, groupId, (current) => ({
+          ...current,
+          expenses: [...(current.expenses ?? []), expense],
+        }))
+        refreshApiGroups()
         return expense
       }
       // Nhóm cục bộ/seed: lưu trực tiếp vào state, không gọi API
@@ -132,7 +185,7 @@ export function DataProvider({ children }) {
       setDebts((current) => [...debtsFromExpense(expense), ...current])
       return expense
     },
-    [expenses, apiGroupIds, currentUserId],
+    [apiGroupIds, currentUserId, refreshApiGroups, setApiGroupData],
   )
 
   const updateExpense = useCallback(
@@ -143,25 +196,25 @@ export function DataProvider({ children }) {
       const isApiGroup = apiGroupIds.has(existing.groupId)
       if (isApiGroup) {
         const updated = await saveExpenseChanges(existing.groupId, expenseId, values)
-        setExpenses((current) =>
-          current.map((expense) => (expense.id === expenseId ? updated : expense)),
-        )
-        setDebts((current) => [
-          ...debtsFromExpense(updated),
-          ...current.filter((debt) => debt.expenseId !== expenseId),
-        ])
-      } else {
-        const updated = applyUpdate(existing, values)
-        setExpenses((current) =>
-          current.map((expense) => (expense.id === expenseId ? updated : expense)),
-        )
-        setDebts((current) => [
-          ...debtsFromExpense(updated),
-          ...current.filter((debt) => debt.expenseId !== expenseId),
-        ])
+        setApiGroupData(currentUserId, existing.groupId, (current) => ({
+          ...current,
+          expenses: (current.expenses ?? []).map((e) =>
+            e.id === expenseId ? updated : e,
+          ),
+        }))
+        refreshApiGroups()
+        return
       }
+      const updated = applyUpdate(existing, values)
+      setExpenses((current) =>
+        current.map((expense) => (expense.id === expenseId ? updated : expense)),
+      )
+      setDebts((current) => [
+        ...debtsFromExpense(updated),
+        ...current.filter((debt) => debt.expenseId !== expenseId),
+      ])
     },
-    [expenses, apiGroupIds],
+    [expenses, apiGroupIds, refreshApiGroups, setApiGroupData],
   )
 
   const deleteExpense = useCallback(async (expenseId) => {
@@ -171,15 +224,36 @@ export function DataProvider({ children }) {
     const isApiGroup = apiGroupIds.has(existing.groupId)
     if (isApiGroup) {
       await deleteExpenseFromApi(existing.groupId, expenseId)
+      setApiGroupData(currentUserId, existing.groupId, (current) => ({
+        ...current,
+        expenses: (current.expenses ?? []).filter((e) => e.id !== expenseId),
+      }))
+      refreshApiGroups()
+      return
     }
     setExpenses((current) => current.filter((expense) => expense.id !== expenseId))
     setDebts((current) => current.filter((debt) => debt.expenseId !== expenseId))
-  }, [expenses, apiGroupIds])
+  }, [expenses, apiGroupIds, refreshApiGroups, setApiGroupData])
+
+  const applyRepayment = useCallback(async (debt, operation) => {
+    try {
+      const result = await operation()
+      setApiGroupData(user.id, debt.groupId, (current) => ({
+        ...current,
+        debts: (current.debts ?? []).map((row) => row.id === debt.id ? result.debt : row),
+        expenses: (current.expenses ?? []).map((expense) => expense.id === debt.expenseId ? { ...expense, locked: true } : expense),
+      }))
+      return result.report
+    } finally {
+      refreshApiGroups()
+    }
+  }, [user, setApiGroupData, refreshApiGroups])
 
   const reportRepayment = useCallback(
-    (debtId, values) => {
+    async (debtId, values) => {
       const debt = debts.find((item) => item.id === debtId)
       if (!debt) return
+      if (apiGroupIds.has(debt.groupId)) return applyRepayment(debt, () => submitRepayment(debt))
       setDebts((current) =>
         current.map((item) =>
           item.id === debtId ? reportDebtRepayment(item, values) : item,
@@ -191,24 +265,30 @@ export function DataProvider({ children }) {
         ),
       )
     },
-    [debts],
+    [debts, apiGroupIds, applyRepayment],
   )
 
-  const confirmRepayment = useCallback((debtId) => {
+  const confirmRepayment = useCallback(async (debtId) => {
+    const debt = debts.find((item) => item.id === debtId)
+    if (!debt) return
+    if (apiGroupIds.has(debt.groupId)) return applyRepayment(debt, () => decideRepayment(debt, 'confirm'))
     setDebts((current) =>
       current.map((debt) =>
         debt.id === debtId ? confirmDebtRepayment(debt) : debt,
       ),
     )
-  }, [])
+  }, [debts, apiGroupIds, applyRepayment])
 
-  const rejectRepayment = useCallback((debtId, reason) => {
+  const rejectRepayment = useCallback(async (debtId, reason) => {
+    const debt = debts.find((item) => item.id === debtId)
+    if (!debt) return
+    if (apiGroupIds.has(debt.groupId)) return applyRepayment(debt, () => decideRepayment(debt, 'reject', { reason }))
     setDebts((current) =>
       current.map((debt) =>
         debt.id === debtId ? rejectDebtRepayment(debt, reason) : debt,
       ),
     )
-  }, [])
+  }, [debts, apiGroupIds, applyRepayment])
 
   const joinGroup = useCallback(
     (groupId) => {
@@ -221,15 +301,44 @@ export function DataProvider({ children }) {
     [currentUserId],
   )
 
+  const joinServerGroup = useCallback(async (code) => {
+    const group = await joinApiInvitation(code)
+    setGroups((current) => {
+      const previous = findGroup(current, group.id)
+      return [...current.filter((item) => item.id !== group.id), {
+        ...previous,
+        ...group,
+        memberIds: [...new Set([...(previous?.memberIds ?? []), ...group.memberIds])],
+      }]
+    })
+    return group
+  }, [])
+
   const removeMemberFromGroup = useCallback(
-    (groupId, memberId) => {
+    async (groupId, memberId) => {
+      if (apiGroupIds.has(groupId)) {
+        await removeMemberFromApi(groupId, memberId)
+        if (memberId === currentUserId) {
+          setGroups((current) => current.filter((group) => group.id !== groupId))
+          setApiData((current) => {
+            const userGroups = current[currentUserId]
+            if (!userGroups || !(groupId in userGroups)) return current
+            const nextUserGroups = { ...userGroups }
+            delete nextUserGroups[groupId]
+            return { ...current, [currentUserId]: nextUserGroups }
+          })
+        } else {
+          refreshApiGroups()
+        }
+        return
+      }
       setGroups((current) =>
         current.map((group) =>
           group.id === groupId ? removeMember(group, memberId) : group,
         ),
       )
     },
-    [],
+    [apiGroupIds, currentUserId, refreshApiGroups],
   )
 
   const value = useMemo(
@@ -242,17 +351,19 @@ export function DataProvider({ children }) {
       getGroup,
       getGroupMembers,
       createGroup,
+      addGroup,
       addExpense,
       updateExpense,
       deleteExpense,
       apiGroupIds,
+      apiGroups,
+      refreshApiGroups,
+      joinServerGroup,
       reportRepayment,
       confirmRepayment,
       rejectRepayment,
       joinGroup,
       removeMemberFromGroup,
-      saveBankDetails,
-      removeBankDetails,
     }),
     [
       currentUserId,
@@ -263,17 +374,19 @@ export function DataProvider({ children }) {
       getGroup,
       getGroupMembers,
       createGroup,
+      addGroup,
       addExpense,
       updateExpense,
       deleteExpense,
       apiGroupIds,
+      apiGroups,
+      refreshApiGroups,
+      joinServerGroup,
       reportRepayment,
       confirmRepayment,
       rejectRepayment,
       joinGroup,
       removeMemberFromGroup,
-      saveBankDetails,
-      removeBankDetails,
     ],
   )
 

@@ -16,14 +16,15 @@ from typing import Any
 from flask import Blueprint, current_app, g, jsonify, request
 
 from .auth import login_required
+from .access_control import (
+    get_group_store, require_expense_creator, require_group, require_group_expense, require_member,
+)
 from .errors import ApiError, validation_error
+from .expense_rules import PayerOnlyExpenseError, require_non_payer
+from database.collection import EXPENSE_AMOUNT_MAX, EXPENSE_DESCRIPTION_MAX
 from .store import (
     ExpenseLockedError,
     ExpenseStore,
-    GroupStore,
-    build_expense_store,
-    _build_obligations,
-    _split_shares,
 )
 
 expenses_bp = Blueprint("expenses", __name__, url_prefix="/api/groups")
@@ -33,10 +34,6 @@ DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 def get_expense_store() -> ExpenseStore:
     return current_app.extensions["expense_store"]
-
-
-def get_group_store() -> GroupStore:
-    return current_app.extensions["group_store"]
 
 
 def _json_object() -> dict[str, Any]:
@@ -55,22 +52,16 @@ def _member_ids(data: dict[str, Any], key: str) -> list[str]:
     value = data.get(key)
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         return []
-    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+    return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
 
-def _validate_membership(
-    group_id: str, user_id: str
-) -> tuple[dict[str, Any], list[str]]:
-    store = get_group_store()
-    group = store.find_group(group_id)
-    if group is None:
-        raise ApiError(404, "Group not found.", "not_found")
-    if store.find_membership(group_id, user_id) is None:
-        raise ApiError(403, "You are not a member of this group.", "forbidden")
-    member_ids = [
-        membership["userId"] for membership in store.list_active_memberships(group_id)
-    ]
-    return group, member_ids
+def _require_expense_membership(group_id: str, user_id: str) -> None:
+    require_group(group_id)
+    require_member(group_id, user_id, message="You are not a member of this group.")
+
+
+def _active_member_ids(group_id: str) -> list[str]:
+    return [membership["userId"] for membership in get_group_store().list_active_memberships(group_id)]
 
 
 def _validate_expense_input(
@@ -82,19 +73,21 @@ def _validate_expense_input(
     if partial and "description" not in data:
         description = None
     if not description:
-        if not partial:
+        if not partial or "description" in data:
             fields["description"] = "Add a short description."
-    elif len(description) > 120:
-        fields["description"] = "Use 120 characters or fewer."
+    elif len(description) > EXPENSE_DESCRIPTION_MAX:
+        fields["description"] = f"Use {EXPENSE_DESCRIPTION_MAX} characters or fewer."
 
     amount = data.get("amount")
     if partial and "amount" not in data:
         amount = None
     if amount is None:
-        if not partial:
+        if not partial or "amount" in data:
             fields["amount"] = "Enter an amount."
     elif not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
         fields["amount"] = "Enter whole đồng only, greater than 0."
+    elif amount > EXPENSE_AMOUNT_MAX:
+        fields["amount"] = f"Enter {EXPENSE_AMOUNT_MAX:,} VND or less."
 
     date = _text(data, "date")
     if partial and "date" not in data:
@@ -104,6 +97,13 @@ def _validate_expense_input(
             fields["date"] = "Choose a date."
     elif not DATE_PATTERN.match(date):
         fields["date"] = "Use a valid date (YYYY-MM-DD)."
+    else:
+        # FR-19: the date must be a real calendar date, not just a pattern
+        # match (for example 2026-13-99 must be rejected).
+        try:
+            datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            fields["date"] = "Use a real calendar date (YYYY-MM-DD)."
 
     paid_by = _text(data, "paidBy")
     if partial and "paidBy" not in data:
@@ -155,6 +155,7 @@ def _public_expense(
         "createdBy": expense["createdBy"],
         "createdAt": expense["createdAt"],
         "locked": bool(expense.get("locked", False)),
+        "shares": expense["shares"],
     }
     if obligations is not None:
         public["obligations"] = [
@@ -177,10 +178,14 @@ def _public_expense(
 def create_expense(group_id: str):
     """UC-09: Record a shared expense."""
     user = g.current_user
-    group, member_ids = _validate_membership(group_id, user["id"])
+    _require_expense_membership(group_id, user["id"])
 
     data = _json_object()
-    values = _validate_expense_input(data, member_ids, partial=False)
+    values = _validate_expense_input(data, _active_member_ids(group_id), partial=False)
+    try:
+        require_non_payer(values["paidBy"], values["participantIds"])
+    except PayerOnlyExpenseError as exc:
+        raise _payer_only_validation_error() from exc
 
     now = datetime.now(timezone.utc)
     created_at = now.isoformat()
@@ -199,12 +204,8 @@ def create_expense(group_id: str):
         "locked": False,
     }
 
-    shares = _split_shares(expense["amount"], list(expense["participantIds"]))
-    obligations = _build_obligations(expense, shares, created_at)
-
-    get_expense_store().create_expense(expense, obligations)
-
-    return jsonify(expense=_public_expense(expense, obligations)), 201
+    saved, obligations = get_expense_store().create_expense(expense)
+    return jsonify(expense=_public_expense(saved, obligations)), 201
 
 
 @expenses_bp.get("/<group_id>/expenses")
@@ -212,7 +213,7 @@ def create_expense(group_id: str):
 def list_expenses(group_id: str):
     """List a group's expenses (supports UC-09 / UC-10 reading)."""
     user = g.current_user
-    _validate_membership(group_id, user["id"])
+    _require_expense_membership(group_id, user["id"])
 
     expenses = get_expense_store().list_expenses(group_id)
     return jsonify(expenses=[_public_expense(expense) for expense in expenses])
@@ -223,16 +224,19 @@ def list_expenses(group_id: str):
 def get_expense(group_id: str, expense_id: str):
     """UC-10: View expense details."""
     user = g.current_user
-    _validate_membership(group_id, user["id"])
+    _require_expense_membership(group_id, user["id"])
 
     snapshot = get_expense_store().find_expense_with_obligations(expense_id)
     if snapshot is None:
         raise ApiError(404, "Expense not found.", "not_found")
 
     expense, obligations = snapshot
-    if expense["groupId"] != group_id:
-        raise ApiError(404, "Expense not found.", "not_found")
+    require_group_expense(expense, group_id)
     return jsonify(expense=_public_expense(expense, obligations))
+
+
+def _payer_only_validation_error():
+    return validation_error({"participantIds": "Select at least one participant other than the payer."})
 
 
 @expenses_bp.put("/<group_id>/expenses/<expense_id>")
@@ -240,20 +244,16 @@ def get_expense(group_id: str, expense_id: str):
 def update_expense(group_id: str, expense_id: str):
     """UC-11: Edit an expense."""
     user = g.current_user
-    group, member_ids = _validate_membership(group_id, user["id"])
+    _require_expense_membership(group_id, user["id"])
 
-    expense = get_expense_store().find_expense(expense_id)
-    if expense is None or expense["groupId"] != group_id:
-        raise ApiError(404, "Expense not found.", "not_found")
-
-    if expense["createdBy"] != user["id"]:
-        raise ApiError(403, "Only the expense creator can edit it.", "forbidden")
+    expense = require_group_expense(get_expense_store().find_expense(expense_id), group_id)
+    require_expense_creator(expense, user["id"], action="edit")
     if expense.get("locked"):
         raise ApiError(409, "This expense is locked and cannot be edited.", "conflict")
 
     data = _json_object()
 
-    values = _validate_expense_input(data, member_ids, partial=True)
+    values = _validate_expense_input(data, _active_member_ids(group_id), partial=True)
 
     changes: dict[str, Any] = {}
     if "description" in data:
@@ -269,6 +269,8 @@ def update_expense(group_id: str, expense_id: str):
 
     try:
         snapshot = get_expense_store().update_expense(expense_id, changes)
+    except PayerOnlyExpenseError as exc:
+        raise _payer_only_validation_error() from exc
     except ExpenseLockedError as exc:
         raise ApiError(409, "This expense is locked and cannot be edited.", "conflict") from exc
     if snapshot is None:
@@ -282,14 +284,10 @@ def update_expense(group_id: str, expense_id: str):
 def delete_expense(group_id: str, expense_id: str):
     """UC-11: Delete an expense."""
     user = g.current_user
-    _validate_membership(group_id, user["id"])
+    _require_expense_membership(group_id, user["id"])
 
-    expense = get_expense_store().find_expense(expense_id)
-    if expense is None or expense["groupId"] != group_id:
-        raise ApiError(404, "Expense not found.", "not_found")
-
-    if expense["createdBy"] != user["id"]:
-        raise ApiError(403, "Only the expense creator can delete it.", "forbidden")
+    expense = require_group_expense(get_expense_store().find_expense(expense_id), group_id)
+    require_expense_creator(expense, user["id"], action="delete")
     if expense.get("locked"):
         raise ApiError(409, "This expense is locked and cannot be deleted.", "conflict")
 

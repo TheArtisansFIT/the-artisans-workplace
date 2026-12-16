@@ -1,3 +1,4 @@
+import pytest
 from flask import Flask
 from flask.testing import FlaskClient
 
@@ -294,6 +295,7 @@ def test_join_invitation_creates_active_membership(
 def test_join_invitation_is_idempotent(
     app: Flask, client: FlaskClient, register_user
 ) -> None:
+    app.config["GROUP_MAX_MEMBER"] = 2
     owner = register_user()
     outsider = register_user(email="outsider@example.com")
     group = create_group(client, owner["token"])
@@ -312,6 +314,53 @@ def test_join_invitation_is_idempotent(
     assert second.get_json()["group"]["memberCount"] == 2
     store = app.extensions["group_store"]
     assert len(store.list_active_memberships(group["id"])) == 2
+
+
+@pytest.mark.parametrize("storage", ["memory", "mongo"])
+def test_concurrent_joins_only_admit_one_new_member(app, client, register_user, storage, request):
+    from test_debts_mongo import race
+
+    if storage == "mongo":
+        request.getfixturevalue("mongo_group_store")
+    app.config["GROUP_MAX_MEMBER"] = 2
+    owner = register_user()
+    candidates = [register_user(email=f"candidate{i}@example.com") for i in range(2)]
+    group = create_group(client, owner["token"])
+    url = f"/api/invitations/{group['invitation']['joinCode']}/join"
+    responses = race(app, [
+        lambda c, token=user["token"]: c.post(url, headers=auth_header(token))
+        for user in candidates
+    ])
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    rejected = next(response for response in responses if response.status_code == 409)
+    assert rejected.json["error"]["code"] == "conflict"
+    assert len(app.extensions["group_store"].list_active_memberships(group["id"])) == 2
+
+
+@pytest.fixture
+def mongo_group_store(app):
+    import os
+    from uuid import uuid4
+
+    from backend.store import MongoGroupStore
+    from database.collection import groups_validator
+    from pymongo import MongoClient
+
+    uri = os.getenv("SPLITNEST_TEST_MONGO_URI")
+    if not uri:
+        pytest.skip("Set SPLITNEST_TEST_MONGO_URI to run replica-set integration tests")
+    name = f"splitnest_test_{uuid4().hex}"
+    with MongoClient(uri, serverSelectionTimeoutMS=5000) as admin:
+        admin[name].create_collection("groups", validator={"$jsonSchema": groups_validator})
+        try:
+            store = MongoGroupStore(uri, name)
+            app.extensions["group_store"] = store
+            try:
+                yield
+            finally:
+                store._client.close()
+        finally:
+            admin.drop_database(name)
 
 
 def test_join_invitation_invalid_or_expired_returns_404_without_write(

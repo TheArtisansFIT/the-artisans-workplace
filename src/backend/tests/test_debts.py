@@ -44,8 +44,8 @@ def test_caller_scope_and_no_netting(client, auth_headers, other_auth_headers, e
     data = client.get(f"{BASE}/debts", headers=auth_headers).json
     assert data["summary"] == {"youOwe": 100000, "owedToYou": 150000, "pendingCount": 1}
     assert {d["debtorId"] for d in data["debts"]} == {"usr_test", "usr_other"}
-    assert all(set(d) == {"id", "groupId", "expenseId", "debtorId", "creditorId", "amount",
-                          "status", "createdAt", "latestReport"} for d in data["debts"])
+    assert all(set(d) == {"id", "groupId", "expenseId", "debtorId", "creditorId", "debtorName",
+                          "creditorName", "amount", "status", "createdAt", "latestReport"} for d in data["debts"])
     assert "Example Bank" not in str(data)
 
 
@@ -110,12 +110,12 @@ def test_cross_group_ids(client, auth_headers, other_auth_headers, expense_paylo
 
 
 def test_zero_share_is_reportable(client, auth_headers, other_auth_headers, expense_payload):
-    expense = record(client, auth_headers, {**expense_payload, "amount": 1})
+    expense = record(client, auth_headers, {**expense_payload, "amount": 1, "paidBy": "usr_other"})
     assert expense["obligations"][0]["amount"] == 0
-    result = submit(client, other_auth_headers, expense)
+    result = submit(client, auth_headers, expense)
     assert result.status_code == 201 and result.json["report"]["amount"] == 0
-    assert decide(client, auth_headers, result.json["report"]["id"]).status_code == 200
-    assert client.get(f"{BASE}/debts", headers=auth_headers).json["summary"]["owedToYou"] == 0
+    assert decide(client, other_auth_headers, result.json["report"]["id"]).status_code == 200
+    assert client.get(f"{BASE}/debts", headers=other_auth_headers).json["summary"]["owedToYou"] == 0
 
 
 def test_debt_read_failure_is_not_a_zero_balance(client, seeded_app, auth_headers, monkeypatch):
