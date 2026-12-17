@@ -60,6 +60,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         ),
     )
 
+    if test_config:
+        app.config.update(test_config)
+
     # Reject insecure or missing session secrets in production-like deployments.
     # Local memory-store and test runs may fall back to a development default.
     if not app.config.get("SECRET_KEY"):
@@ -80,8 +83,6 @@ def create_app(test_config: dict | None = None) -> Flask:
             "Set SECRET_KEY to a long random production value."
         )
 
-    if test_config:
-        app.config.update(test_config)
     uri = (app.config.get("MONGO_URI") or "").strip()
     use_memory = app.config["USER_STORE"] == "memory" or (app.testing and not uri)
     database = None

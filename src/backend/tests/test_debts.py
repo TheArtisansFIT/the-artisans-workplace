@@ -44,8 +44,8 @@ def test_caller_scope_and_no_netting(client, auth_headers, other_auth_headers, e
     data = client.get(f"{BASE}/debts", headers=auth_headers).json
     assert data["summary"] == {"youOwe": 100000, "owedToYou": 150000, "pendingCount": 1}
     assert {d["debtorId"] for d in data["debts"]} == {"usr_test", "usr_other"}
-    assert all(set(d) == {"id", "groupId", "expenseId", "debtorId", "creditorId", "amount",
-                          "status", "createdAt", "latestReport"} for d in data["debts"])
+    assert all(set(d) == {"id", "groupId", "expenseId", "debtorId", "creditorId", "debtorName",
+                          "creditorName", "amount", "status", "createdAt", "latestReport"} for d in data["debts"])
     assert "Example Bank" not in str(data)
 
 

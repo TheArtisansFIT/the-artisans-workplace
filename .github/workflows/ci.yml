@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   backend-tests:
@@ -22,10 +23,18 @@ jobs:
           cache-dependency-path: "src/backend/requirements*.txt"
 
       - name: Install backend dependencies
-        run: pip install -r src/backend/requirements-dev.txt pytest-cov
+        run: pip install -r src/backend/requirements-dev.txt
 
       - name: Run pytest with coverage
-        run: pytest --cov=src/backend --cov-report=term-missing
+        run: pytest --cov=src/backend --cov-report=term-missing --cov-report=xml:coverage-backend.xml
+
+      - name: Upload backend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: coverage-backend.xml
+          retention-days: 14
 
   frontend-tests-and-build:
     name: Frontend Tests & Build
@@ -47,8 +56,16 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run Jest tests if configured
-        run: npm test --if-present
+      - name: Run Jest tests with coverage
+        run: npm run test:coverage
+
+      - name: Upload frontend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: src/frontend/coverage/
+          retention-days: 14
 
       - name: Build frontend
         run: npm run build
