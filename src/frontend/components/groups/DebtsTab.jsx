@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, QrCode, Wallet } from 'lucide-react'
+import { ArrowRight, Check, QrCode, ShieldCheck, Wallet, X } from 'lucide-react'
 import Avatar from '../ui/Avatar.jsx'
 import Badge from '../ui/Badge.jsx'
 import Button from '../ui/Button.jsx'
@@ -9,24 +9,30 @@ import Notice from '../ui/Notice.jsx'
 import StatCard from '../ui/StatCard.jsx'
 import { useData } from '../../context/DataContext.jsx'
 import { getMember } from '../../services/memberService.js'
-import { formatDate, formatVND } from '../../utils/format.js'
+import { formatDate, formatDateTime, formatVND } from '../../utils/format.js'
 import { debtStatusMeta, visibleDebts } from '../../utils/selectors.js'
 
 function actionForDebt(debt, group, currentUserId) {
   const base = `/groups/${group.id}/debts/${debt.id}`
   const isDebtor = debt.from === currentUserId
-
+  if (debt.status === 'pending' && !isDebtor) {
+    return { label: 'Review repayment', to: `${base}?view=review`, variant: 'primary', icon: ShieldCheck }
+  }
   if (debt.status === 'unpaid' && isDebtor) {
     return { label: 'Pay debt', to: `${base}?view=report`, variant: 'primary', icon: ArrowRight }
   }
   if (debt.status === 'unpaid' && !isDebtor) {
     return { label: 'VietQR', to: `${base}?view=vietqr`, variant: 'outline', icon: QrCode }
   }
-  return { label: 'View', to: base, variant: 'outline' }
+  if (debt.status === 'settled') {
+    return { label: 'View', to: base, variant: 'outline' }
+  }
+  return { label: 'View status', to: base, variant: 'outline' }
 }
 
 export default function DebtsTab({ group, expenses, debts, currentUserId }) {
-  const { refreshApiGroups } = useData()
+  const { confirmRepayment, refreshApiGroups } = useData()
+  const [busyId, setBusyId] = useState(null)
 
   // Refetch on open so reports submitted by debtors since login are shown.
   useEffect(() => {
@@ -43,6 +49,24 @@ export default function DebtsTab({ group, expenses, debts, currentUserId }) {
     .filter((debt) => debt.to === currentUserId && debt.status !== 'settled')
     .reduce((sum, debt) => sum + debt.amount, 0)
   const pending = list.filter((debt) => debt.status === 'pending').length
+  const pendingReviews = list.filter(
+    (debt) => debt.status === 'pending' && debt.to === currentUserId,
+  )
+
+  const handleQuickConfirm = async (debt) => {
+    if (busyId) return
+    setBusyId(debt.id)
+    setActionError('')
+    setActionSuccess('')
+    try {
+      await confirmRepayment(debt.id)
+      setActionSuccess(`Confirmed repayment of ${formatVND(debt.amount)}.`)
+    } catch (error) {
+      setActionError(error.message || 'Could not confirm repayment.')
+    } finally {
+      setBusyId(null)
+    }
+  }
 
   return (
     <>
@@ -67,6 +91,90 @@ export default function DebtsTab({ group, expenses, debts, currentUserId }) {
         </Notice>
       )}
 
+      {pendingReviews.length > 0 && (
+        <section
+          className="panel"
+          aria-label="Pending repayment reports"
+          aria-live="polite"
+          style={{ marginTop: 18 }}
+        >
+          <div className="panel__head">
+            <div>
+              <h2 className="panel__title">Pending repayment reports ({pendingReviews.length})</h2>
+              <p className="panel__subtitle">
+                Review each reported payment and confirm only after verifying the funds in your account.
+              </p>
+            </div>
+          </div>
+          <div style={{ display: 'grid', gap: 12 }}>
+            {pendingReviews.map((debt) => {
+              const expense = expenses.find((item) => item.id === debt.expenseId)
+              const from =
+                group.members?.find(({ id }) => id === debt.from) ??
+                getMember(debt.from, debt.debtorName ? { id: debt.debtorId, name: debt.debtorName } : undefined)
+              const base = `/groups/${group.id}/debts/${debt.id}`
+
+              return (
+                <div
+                  key={debt.id}
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    border: '1px solid var(--border, #e5e0f0)',
+                    background: 'var(--surface-soft, #faf9fc)',
+                  }}
+                >
+                  <div className="person">
+                    <Avatar member={from} size="sm" />
+                    <div>
+                      <strong>
+                        {from?.name} reported {formatVND(debt.amount)}
+                      </strong>
+                      <div className="table__sub">
+                        {expense?.description ?? 'Shared expense'}
+                        {debt.reportedAt ? ` · Reported ${formatDateTime(debt.reportedAt)}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="table__actions">
+                    <Button
+                      size="sm"
+                      icon={Check}
+                      onClick={() => handleQuickConfirm(debt)}
+                      loading={busyId === debt.id}
+                      disabled={Boolean(busyId)}
+                    >
+                      Confirm
+                    </Button>
+                    <Button
+                      as={Link}
+                      to={`${base}?view=review`}
+                      size="sm"
+                      variant="danger-ghost"
+                      icon={X}
+                    >
+                      Reject
+                    </Button>
+                    <Button
+                      as={Link}
+                      to={`${base}?view=review`}
+                      size="sm"
+                      variant="outline"
+                    >
+                      Details
+                    </Button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
       <div className="group-panels" style={{ marginTop: 18 }}>
         <div>
           {list.length === 0 ? (

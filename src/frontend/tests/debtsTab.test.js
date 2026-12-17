@@ -56,26 +56,20 @@ const renderTab = async () => {
 beforeEach(() => {
   jest.clearAllMocks()
   mockUseData.mockReturnValue({
+    confirmRepayment: jest.fn().mockResolvedValue(),
     refreshApiGroups: jest.fn(),
   })
 })
 
 describe('DebtsTab pending repayment notification (creditor/owner view)', () => {
-  test('highlights pending debt with red box instead of accept/reject, and refetches on open', async () => {
+  test('shows pending report panel with Confirm and Reject, and refetches on open', async () => {
     const { container, cleanup } = await renderTab()
     const refresh = mockUseData.mock.results[0].value.refreshApiGroups
     expect(refresh).toHaveBeenCalled()
-
-    // Pending debt row should have a red left border highlight
-    const pendingRow = container.querySelector('tbody tr')
-    expect(pendingRow).not.toBeNull()
-    expect(pendingRow.style.borderLeft).toContain('4px solid')
-
-    // No Confirm or Reject buttons
+    expect(container.textContent).toContain('Pending repayment reports (1)')
     const buttons = [...container.querySelectorAll('button, a')].map((n) => n.textContent.trim())
-    expect(buttons.some((t) => t.includes('Confirm'))).toBe(false)
-    expect(buttons.some((t) => t.includes('Reject'))).toBe(false)
-
+    expect(buttons.some((t) => t.includes('Confirm'))).toBe(true)
+    expect(buttons.some((t) => t.includes('Reject'))).toBe(true)
     cleanup()
   })
 
