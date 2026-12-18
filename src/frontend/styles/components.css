@@ -1191,3 +1191,61 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- Error boundary ---------- */
+.error-boundary {
+  display: grid;
+  place-items: center;
+  padding: 40px 20px;
+  text-align: center;
+}
+
+.error-boundary__icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 16px;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.error-boundary__title {
+  margin: 0 0 8px;
+  font-family: var(--font-sans);
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.error-boundary__message {
+  margin: 0 0 20px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 420px;
+}
+
+.error-boundary__details {
+  margin-top: 16px;
+  text-align: left;
+}
+
+.error-boundary__details summary {
+  cursor: pointer;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.error-boundary__details pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow: auto;
+}

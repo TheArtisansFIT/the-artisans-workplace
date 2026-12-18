@@ -307,8 +307,9 @@ def test_organizer_cannot_leave_own_group_with_unpaid_receivable(client):
     assert owner["user"]["id"] in member_ids
 
 
-def test_organizer_cannot_leave_group_they_created_alone(client):
-    # The organizer cannot leave their own group, even when they created it alone.
+def test_organizer_can_leave_group_they_created_alone(client):
+    # A solo organizer may leave their own group when there are no other
+    # active members and no unsettled debts.
     owner = _register(client, "Solo Owner", "solo-owner@example.com")
     grp_resp = client.post(
         "/api/groups",
@@ -322,7 +323,60 @@ def test_organizer_cannot_leave_group_they_created_alone(client):
         f"/api/groups/{group['id']}/members/{owner['user']['id']}",
         headers=_auth(owner["token"]),
     )
+    assert leave.status_code == 200, leave.get_json()
+
+
+def test_solo_organizer_with_unsettled_debt_cannot_leave(client):
+    # Organizer creates a group, a member joins, then the member leaves after
+    # creating an expense the organizer still owes. The organizer is now the
+    # solo member but has an unsettled debt, so leaving must be rejected.
+    owner = _register(client, "Owner", "owner@example.com")
+    debtor = _register(client, "Debtor", "debtor@example.com")
+
+    grp_resp = client.post(
+        "/api/groups",
+        json={"name": "Trip", "description": ""},
+        headers=_auth(owner["token"]),
+    )
+    assert grp_resp.status_code == 201
+    group = grp_resp.get_json()["group"]
+    join_code = group["invitation"]["joinCode"]
+
+    join_resp = client.post(
+        f"/api/invitations/{join_code}/join", headers=_auth(debtor["token"])
+    )
+    assert join_resp.status_code == 201
+
+    # Debtor pays; organizer owes the debtor.
+    expense = _create_expense(
+        client,
+        debtor["token"],
+        group["id"],
+        debtor["user"]["id"],
+        [debtor["user"]["id"], owner["user"]["id"]],
+        amount=80000,
+    )
+    obligation_id = expense["obligations"][0]["id"]
+
+    # The member (debtor) is the creditor here, so money owed TO them does not
+    # block their own leaving. The organizer becomes the solo member.
+    member_leaves = client.delete(
+        f"/api/groups/{group['id']}/members/{debtor['user']['id']}",
+        headers=_auth(debtor["token"]),
+    )
+    assert member_leaves.status_code == 200
+
+    # Solo organizer with an unsettled debt cannot leave.
+    leave = client.delete(
+        f"/api/groups/{group['id']}/members/{owner['user']['id']}",
+        headers=_auth(owner["token"]),
+    )
     assert leave.status_code == 409, leave.get_json()
+    assert "unsettled debts" in leave.get_json()["error"]["message"].lower()
+
+    # The organizer is still the only active member.
+    members = client.get(f"/api/groups/{group['id']}/members", headers=_auth(owner["token"])).get_json()["members"]
+    assert [m["userId"] for m in members] == [owner["user"]["id"]]
 
 
 def test_organizer_cannot_remove_member_with_unsettled_debts(client):

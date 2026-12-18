@@ -7,6 +7,7 @@ import pytest
 from backend.store import (
     DuplicateMembershipError,
     MemoryGroupStore,
+    MemoryUserStore,
     MongoGroupStore,
     MongoUserStore,
 )
@@ -35,6 +36,21 @@ class FakeCollection:
             ),
             None,
         )
+
+    def find(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        id_criteria = query.get("_id")
+        if isinstance(id_criteria, dict) and "$in" in id_criteria:
+            wanted = set(id_criteria["$in"])
+            return [
+                dict(document)
+                for document in self.documents.values()
+                if document.get("_id") in wanted
+            ]
+        return [
+            dict(document)
+            for document in self.documents.values()
+            if all(document.get(field) == value for field, value in query.items())
+        ]
 
     def insert_one(self, document: dict[str, Any]) -> None:
         if any(existing["email"] == document["email"] for existing in self.documents.values()):
@@ -232,6 +248,63 @@ def test_mongo_user_store_persists_users_and_normalizes_email(
     assert "bank_details" not in loaded
     assert client.admin.commands == ["ping", "ping"]
     assert collection.indexes == []
+
+
+def test_memory_user_store_find_by_ids_returns_matching_users() -> None:
+    store = MemoryUserStore()
+    store.create_user(
+        {"id": "usr_1", "displayName": "One", "email": "one@example.com", "passwordHash": "x", "memberSince": "2026-01-01"}
+    )
+    store.create_user(
+        {"id": "usr_2", "displayName": "Two", "email": "two@example.com", "passwordHash": "x", "memberSince": "2026-01-01"}
+    )
+    store.create_user(
+        {"id": "usr_3", "displayName": "Three", "email": "three@example.com", "passwordHash": "x", "memberSince": "2026-01-01"}
+    )
+
+    found = store.find_by_ids(["usr_2", "usr_1", "usr_2", "usr_missing"])
+
+    assert {user["id"] for user in found} == {"usr_1", "usr_2"}
+    assert {user["id"]: user["displayName"] for user in found} == {"usr_1": "One", "usr_2": "Two"}
+
+
+def test_mongo_user_store_find_by_ids_uses_single_in_query(monkeypatch) -> None:
+    collection = FakeCollection()
+    collection.documents.update(
+        {
+            "usr_1": {
+                "_id": "usr_1",
+                "display_name": "One",
+                "email": "one@example.com",
+                "hashed_password": "x",
+                "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
+            },
+            "usr_2": {
+                "_id": "usr_2",
+                "display_name": "Two",
+                "email": "two@example.com",
+                "hashed_password": "x",
+                "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
+            },
+        }
+    )
+    client = FakeMongoClient(collection)
+    monkeypatch.setattr(pymongo, "MongoClient", lambda *args, **kwargs: client)
+    store = MongoUserStore("mongodb://localhost", "splitnest")
+
+    captured: dict[str, Any] = {}
+
+    def find(query, *args, **kwargs):
+        captured["query"] = query
+        ids = query.get("_id", {}).get("$in", [])
+        return [dict(collection.documents[id_]) for id_ in ids if id_ in collection.documents]
+
+    monkeypatch.setattr(collection, "find", find)
+
+    found = store.find_by_ids(["usr_2", "usr_1", "usr_missing"])
+
+    assert captured["query"] == {"_id": {"$in": ["usr_2", "usr_1", "usr_missing"]}}
+    assert {user["id"]: user["displayName"] for user in found} == {"usr_1": "One", "usr_2": "Two"}
 
 
 def test_mongo_group_store_finds_rejoined_active_membership(monkeypatch) -> None:
@@ -531,3 +604,116 @@ def test_memory_group_store_invitation_and_active_membership_helpers() -> None:
                 "createdAt": "2026-11-26T10:00:00+00:00",
             }
         )
+
+
+def test_memory_group_store_find_group_returns_all_active_member_ids() -> None:
+    store = MemoryGroupStore()
+    now = "2026-11-24T10:00:00+00:00"
+    store.create_group(
+        {
+            "id": "grp_1",
+            "name": "Trip",
+            "description": "",
+            "creatorId": "usr_owner",
+            "maxMember": 50,
+            "createdAt": now,
+        },
+        {
+            "id": "mem_owner",
+            "groupId": "grp_1",
+            "userId": "usr_owner",
+            "role": "Organizer",
+            "status": "Active",
+            "createdAt": now,
+        },
+        {
+            "id": "inv_1",
+            "joinCode": "abc123",
+            "groupId": "grp_1",
+            "durationDays": 7,
+            "createdAt": now,
+        },
+    )
+    store.create_membership(
+        {
+            "id": "mem_a",
+            "groupId": "grp_1",
+            "userId": "usr_a",
+            "role": "Member",
+            "status": "Active",
+            "createdAt": now,
+        }
+    )
+    store.create_membership(
+        {
+            "id": "mem_left",
+            "groupId": "grp_1",
+            "userId": "usr_left",
+            "role": "Member",
+            "status": "Left",
+            "createdAt": now,
+        }
+    )
+
+    group = store.find_group("grp_1")
+
+    # The organizer is a member; active members are included; left/inactive
+    # members are excluded.
+    assert group["memberIds"] == ["usr_owner", "usr_a"]
+
+
+def test_mongo_group_store_find_group_returns_all_active_member_ids(monkeypatch) -> None:
+    memberships = FakeGroupCollection()
+    memberships.documents.update(
+        {
+            "mem_owner": {
+                "_id": "mem_owner",
+                "group_id": "grp_1",
+                "user_id": "usr_owner",
+                "role": "Organizer",
+                "status": "Active",
+                "created_at": datetime(2026, 11, 24, tzinfo=timezone.utc),
+            },
+            "mem_a": {
+                "_id": "mem_a",
+                "group_id": "grp_1",
+                "user_id": "usr_a",
+                "role": "Member",
+                "status": "Active",
+                "created_at": datetime(2026, 11, 24, tzinfo=timezone.utc),
+            },
+            "mem_left": {
+                "_id": "mem_left",
+                "group_id": "grp_1",
+                "user_id": "usr_left",
+                "role": "Member",
+                "status": "Left",
+                "created_at": datetime(2026, 11, 20, tzinfo=timezone.utc),
+            },
+        }
+    )
+    groups = FakeGroupCollection()
+    groups.documents.update(
+        {
+            "grp_1": {
+                "_id": "grp_1",
+                "creator_id": "usr_owner",
+                "display_name": "Trip",
+                "description": "",
+                "max_member": 50,
+                "created_at": datetime(2026, 11, 24, tzinfo=timezone.utc),
+            }
+        }
+    )
+    collections = {
+        "groups": groups,
+        "group_memberships": memberships,
+        "group_invitations": FakeGroupCollection(),
+    }
+    client = FakeGroupMongoClient(FakeGroupDatabase(collections))
+    monkeypatch.setattr(pymongo, "MongoClient", lambda *args, **kwargs: client)
+    store = MongoGroupStore("mongodb://localhost", "splitnest")
+
+    group = store.find_group("grp_1")
+
+    assert group["memberIds"] == ["usr_owner", "usr_a"]

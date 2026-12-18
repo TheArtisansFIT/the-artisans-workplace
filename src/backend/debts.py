@@ -28,20 +28,37 @@ def _actor(group_id):
     return actor_id
 
 
-def _display_name(user_id):
-    user_store = current_app.extensions.get("user_store")
-    user = user_store.find_by_id(user_id) if user_store else None
-    return user["displayName"] if user else None
+def _user_names(user_store, user_ids):
+    """Resolve display names for the given user IDs in a single batch when possible.
+
+    Returns {user_id: displayName}. Users missing from the store (or a store that
+    is not configured) simply yield no entry, so callers get ``None`` for them,
+    matching the previous per-ID ``find_by_id`` behavior.
+    """
+    names: dict[str, str] = {}
+    if not user_ids or user_store is None:
+        return names
+    find_by_ids = getattr(user_store, "find_by_ids", None)
+    if find_by_ids is not None:
+        for user in find_by_ids(user_ids):
+            if user:
+                names[user["id"]] = user.get("displayName")
+        return names
+    for user_id in user_ids:
+        user = user_store.find_by_id(user_id)
+        if user:
+            names[user_id] = user.get("displayName")
+    return names
 
 
-def _public_debt(group_id, debt, report):
+def _public_debt(group_id, debt, report, names):
     return {
         "groupId": group_id,
         **{key: debt[key] for key in (
             "id", "expenseId", "debtorId", "creditorId", "amount", "status", "createdAt",
         )},
-        "debtorName": _display_name(debt["debtorId"]),
-        "creditorName": _display_name(debt["creditorId"]),
+        "debtorName": names.get(debt["debtorId"]),
+        "creditorName": names.get(debt["creditorId"]),
         "latestReport": _report_summary(report) if report else None,
     }
 
@@ -54,13 +71,15 @@ def _report_summary(report):
 
 
 def _settlement_response(group_id, report, debt, status):
+    user_store = current_app.extensions.get("user_store")
+    names = _user_names(user_store, {debt["debtorId"], debt["creditorId"]})
     return jsonify(
         report={
             **_report_summary(report),
             "groupId": group_id,
             **{key: debt[key] for key in ("expenseId", "debtorId", "creditorId", "amount")},
         },
-        debt=_public_debt(group_id, debt, report),
+        debt=_public_debt(group_id, debt, report, names),
     ), status
 
 
@@ -80,6 +99,9 @@ def _transition(operation, *args):
 def list_debts(group_id):
     actor = _actor(group_id)
     debts = _store().list_debts_for_member(group_id, actor)
+    user_store = current_app.extensions.get("user_store")
+    ids = {debt["debtorId"] for debt in debts} | {debt["creditorId"] for debt in debts}
+    names = _user_names(user_store, ids)
     summary = {"youOwe": 0, "owedToYou": 0, "pendingCount": 0}
     for debt in debts:
         if debt["status"] != "paid":
@@ -88,7 +110,7 @@ def list_debts(group_id):
         if debt["status"] == "pending":
             summary["pendingCount"] += 1
     return jsonify(
-        debts=[_public_debt(group_id, debt, debt["latestReport"]) for debt in debts],
+        debts=[_public_debt(group_id, debt, debt["latestReport"], names) for debt in debts],
         summary=summary,
     )
 

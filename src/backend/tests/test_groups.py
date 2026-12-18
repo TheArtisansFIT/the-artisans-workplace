@@ -178,7 +178,7 @@ def test_non_organizer_cannot_remove_another_member(
     assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is not None
 
 
-def test_organizer_cannot_leave_own_group_as_last_member(
+def test_organizer_can_leave_own_group_as_last_member(
     seeded_app, client, auth_headers, other_token
 ) -> None:
     # Remove the other member first so the organizer is the last member.
@@ -187,22 +187,24 @@ def test_organizer_cannot_leave_own_group_as_last_member(
         headers=auth_headers,
     )
 
-    # The organizer cannot leave their own group, even as the last member.
+    # A solo organizer may leave their own group; the group then has no
+    # active members.
     response = client.delete(
         f"/api/groups/{TEST_GROUP_ID}/members/{TEST_USER_ID}",
         headers=auth_headers,
     )
-    assert response.status_code == 409
-    assert response.get_json()["error"]["code"] == "conflict"
+    assert response.status_code == 200
+    assert response.get_json()["status"] == "ok"
 
     store = seeded_app.extensions["group_store"]
-    assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is not None
+    assert store.find_membership(TEST_GROUP_ID, TEST_USER_ID) is None
+    assert len(store.list_active_memberships(TEST_GROUP_ID)) == 0
 
 
 def test_organizer_cannot_leave_own_group_when_not_last(
     seeded_app, client, auth_headers
 ) -> None:
-    # The organizer cannot leave their own group, even when not the last member.
+    # The organizer cannot leave while other members are present.
     response = client.delete(
         f"/api/groups/{TEST_GROUP_ID}/members/{TEST_USER_ID}",
         headers=auth_headers,
@@ -229,3 +231,62 @@ def test_remove_member_requires_authentication(client: FlaskClient) -> None:
     response = client.delete(f"/api/groups/{TEST_GROUP_ID}/members/{OTHER_USER_ID}")
     assert response.status_code == 401
     assert response.get_json()["error"]["code"] == "unauthorized"
+
+
+def test_create_group_member_ids_match_active_memberships(app, client, register_user):
+    session = register_user()
+    token = session["token"]
+    user_id = session["user"]["id"]
+
+    response = create_group(client, token)
+    assert response.status_code == 201
+    group = response.get_json()["group"]
+
+    store = app.extensions["group_store"]
+    active_ids = [m["userId"] for m in store.list_active_memberships(group["id"])]
+
+    # The API response must reflect the store's active memberships, not only the
+    # creator. At creation time that is just the organizer.
+    assert group["memberIds"] == active_ids
+    assert group["memberIds"] == [user_id]
+
+
+def test_find_group_member_ids_exclude_inactive_members(app, client, register_user):
+    session = register_user()
+    token = session["token"]
+    user_id = session["user"]["id"]
+
+    response = create_group(client, token)
+    assert response.status_code == 201
+    group_id = response.get_json()["group"]["id"]
+
+    store = app.extensions["group_store"]
+
+    # An active member joins.
+    store.create_membership(
+        {
+            "id": "mem_active",
+            "groupId": group_id,
+            "userId": "usr_active",
+            "role": "Member",
+            "status": "Active",
+            "createdAt": "2026-11-24T10:00:00+00:00",
+        }
+    )
+    # A left/inactive member must not inflate the count.
+    store.create_membership(
+        {
+            "id": "mem_left",
+            "groupId": group_id,
+            "userId": "usr_left",
+            "role": "Member",
+            "status": "Left",
+            "createdAt": "2026-11-24T10:00:00+00:00",
+        }
+    )
+
+    group = store.find_group(group_id)
+
+    assert set(group["memberIds"]) == {user_id, "usr_active"}
+    assert "usr_left" not in group["memberIds"]
+    assert len(group["memberIds"]) == 2

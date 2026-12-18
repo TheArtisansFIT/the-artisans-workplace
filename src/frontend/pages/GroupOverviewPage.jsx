@@ -23,6 +23,7 @@ export default function GroupOverviewPage() {
   const [searchParams] = useSearchParams()
   const { getGroup, expenses, debts, currentUserId, apiGroupIds, apiGroups, refreshApiGroups } = useData()
   const group = getGroup(groupId)
+  const isOrganizer = group.organizerId === currentUserId
 
   if (!group) {
     return (
@@ -133,14 +134,16 @@ export default function GroupOverviewPage() {
         </div>
 
         <div className="group-head__actions">
-          <Button
-            as={Link}
-            to={`/groups/${group.id}?tab=members#invite`}
-            variant="outline"
-            icon={UserPlus}
-          >
-            Invite members
-          </Button>
+          {isOrganizer && (
+            <Button
+              as={Link}
+              to={`/groups/${group.id}?tab=members#invite`}
+              variant="outline"
+              icon={UserPlus}
+            >
+              Invite members
+            </Button>
+          )}
           {activeTab === 'expenses' && (
             <Button as={Link} to={`/groups/${group.id}/expenses/new`} icon={Plus}>
               Add expense

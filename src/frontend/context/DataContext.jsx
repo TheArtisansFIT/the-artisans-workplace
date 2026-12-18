@@ -41,23 +41,39 @@ export function DataProvider({ children }) {
   const { user } = useAuth()
   const stored = useMemo(readStoredData, [])
   const [storedGroups, setGroups] = useState(() => stored?.groups ?? listInitialGroups())
-  const groups = useMemo(() => storedGroups.filter((group) => (
+  const [apiData, setApiData] = useState({})
+  // Derived before groups below, which reads apiGroups during render.
+  const apiGroups = apiData[user?.id] ?? EMPTY_GROUPS
+  const groups = useMemo(() => storedGroups.map((group) => {
+    const data = apiGroups[group.id]
+    if (data?.memberIds) {
+      // API-backed groups expose their authoritative, active member list through
+      // GET /groups/:id/members (the same source the group detail page uses).
+      // Sync it here so the group list and dashboard count match the detail
+      // page instead of showing the stale snapshot stored at creation time.
+      return {
+        ...group,
+        memberIds: [...new Set(data.memberIds)],
+        members: data.members,
+      }
+    }
+    return group
+  }).filter((group) => (
     !isApiGroup(group) || (user?.id && group.memberIds.includes(user.id))
-  )), [storedGroups, user?.id])
+  )), [storedGroups, apiGroups, user?.id])
   const apiGroupIds = useMemo(() => new Set(groups.filter(isApiGroup).map((group) => group.id)), [groups])
   const isLocalRow = (row) => !isApiGroup(findGroup(storedGroups, row.groupId) ?? { id: row.groupId })
   const [localExpenses, setExpenses] = useState(() => (stored?.expenses ?? listInitialExpenses()).filter(isLocalRow))
   const [localDebts, setDebts] = useState(() => (stored?.debts ?? listInitialDebts()).filter(isLocalRow))
   const profile = useMemo(() => buildProfile(user), [user])
   const currentUserId = user?.id ?? CURRENT_USER_ID
-  const [apiData, setApiData] = useState({})
   const [refreshVersion, setRefreshVersion] = useState(0)
   const requestVersion = useRef(0)
   const refreshApiGroups = useCallback(() => {
     requestVersion.current += 1
     setRefreshVersion((version) => version + 1)
   }, [])
-  const apiGroups = apiData[user?.id] ?? EMPTY_GROUPS
+
   const expenses = useMemo(() => [...localExpenses, ...Object.values(apiGroups).flatMap((group) => group.expenses ?? [])], [localExpenses, apiGroups])
   const debts = useMemo(() => [...localDebts, ...Object.values(apiGroups).flatMap((group) => group.debts ?? [])], [localDebts, apiGroups])
 
