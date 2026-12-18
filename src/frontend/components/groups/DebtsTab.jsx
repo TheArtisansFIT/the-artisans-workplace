@@ -15,7 +15,6 @@ import { debtStatusMeta, visibleDebts } from '../../utils/selectors.js'
 function actionForDebt(debt, group, currentUserId) {
   const base = `/groups/${group.id}/debts/${debt.id}`
   const isDebtor = debt.from === currentUserId
-
   if (debt.status === 'pending' && !isDebtor) {
     return { label: 'Review repayment', to: `${base}?view=review`, variant: 'primary', icon: ShieldCheck }
   }
@@ -176,7 +175,6 @@ export default function DebtsTab({ group, expenses, debts, currentUserId }) {
           </div>
         </section>
       )}
-
       <div className="group-panels" style={{ marginTop: 18 }}>
         <div>
           {list.length === 0 ? (
@@ -212,7 +210,17 @@ export default function DebtsTab({ group, expenses, debts, currentUserId }) {
                     const base = `/groups/${group.id}/debts/${debt.id}`
 
                     return (
-                      <tr key={debt.id}>
+                      <tr
+                        key={debt.id}
+                        style={{
+                          borderLeft: debt.status === 'pending'
+                            ? '4px solid var(--danger, #b42318)'
+                            : undefined,
+                          backgroundColor: debt.status === 'pending'
+                            ? 'var(--danger-soft, #fdecea)'
+                            : undefined,
+                        }}
+                      >
                         <td>
                           {expense ? (
                             <Link
