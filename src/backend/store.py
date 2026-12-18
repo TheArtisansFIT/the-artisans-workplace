@@ -43,6 +43,8 @@ class UserStore(Protocol):
 
     def find_by_id(self, user_id: str) -> dict[str, Any] | None: ...
 
+    def find_by_ids(self, user_ids: list[str]) -> list[dict[str, Any]]: ...
+
     def create_user(self, user: dict[str, Any]) -> dict[str, Any]: ...
 
     def update_user(self, user_id: str, changes: dict[str, Any]) -> dict[str, Any] | None: ...
@@ -67,6 +69,13 @@ class MemoryUserStore:
         with self._lock:
             user = self._users.get(user_id)
             return dict(user) if user else None
+
+    def find_by_ids(self, user_ids: list[str]) -> list[dict[str, Any]]:
+        with self._lock:
+            wanted = set(user_ids)
+            return [
+                dict(user) for user_id, user in self._users.items() if user_id in wanted
+            ]
 
     def create_user(self, user: dict[str, Any]) -> dict[str, Any]:
         email = user["email"].strip().lower()
@@ -169,6 +178,10 @@ class MongoUserStore:
     def find_by_id(self, user_id: str) -> dict[str, Any] | None:
         return self._to_user(self._users.find_one({"_id": user_id}))
 
+    def find_by_ids(self, user_ids: list[str]) -> list[dict[str, Any]]:
+        documents = self._users.find({"_id": {"$in": list(user_ids)}})
+        return [self._to_user(document) for document in documents]
+
     def create_user(self, user: dict[str, Any]) -> dict[str, Any]:
         document = self._to_document(user)
         try:
@@ -265,7 +278,15 @@ class MemoryGroupStore:
     def find_group(self, group_id: str) -> dict[str, Any] | None:
         with self._lock:
             group = self._groups.get(group_id)
-            return dict(group) if group else None
+            if group is None:
+                return None
+            return {
+                **group,
+                "memberIds": [
+                    membership["userId"]
+                    for membership in self.list_active_memberships(group_id)
+                ],
+            }
 
     def find_membership(
         self, group_id: str, user_id: str

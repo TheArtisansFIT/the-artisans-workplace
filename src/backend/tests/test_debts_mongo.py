@@ -25,7 +25,7 @@ def mongo_store(seeded_app):
     if not uri:
         pytest.skip("Set SPLITNEST_TEST_MONGO_URI to run replica-set integration tests")
     with MongoClient(uri, serverSelectionTimeoutMS=5000) as client:
-        database = client[f"splitnest_test_{uuid4().hex}"]
+        database = client[f"debt_{uuid4().hex}"]
         try:
             for name, validator in (
                 ("expenses", expenses_validator),

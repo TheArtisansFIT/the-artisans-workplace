@@ -41,23 +41,48 @@ export function DataProvider({ children }) {
   const { user } = useAuth()
   const stored = useMemo(readStoredData, [])
   const [storedGroups, setGroups] = useState(() => stored?.groups ?? listInitialGroups())
-  const groups = useMemo(() => storedGroups.filter((group) => (
+  const [apiData, setApiData] = useState({})
+  // Derived before groups below, which reads apiGroups during render.
+  const apiGroups = apiData[user?.id] ?? EMPTY_GROUPS
+  const groups = useMemo(() => storedGroups.map((group) => {
+    const data = apiGroups[group.id]
+    if (data?.memberIds) {
+      // API-backed groups expose their authoritative, active member list through
+      // GET /groups/:id/members (the same source the group detail page uses).
+      // Sync it here so the group list and dashboard count match the detail
+      // page instead of showing the stale snapshot stored at creation time.
+      return {
+        ...group,
+        memberIds: [...new Set(data.memberIds)],
+        members: data.members,
+      }
+    }
+    return group
+  }).filter((group) => (
     !isApiGroup(group) || (user?.id && group.memberIds.includes(user.id))
-  )), [storedGroups, user?.id])
-  const apiGroupIds = useMemo(() => new Set(groups.filter(isApiGroup).map((group) => group.id)), [groups])
+  )), [storedGroups, apiGroups, user?.id])
+  // Group IDs derived from storedGroups (the source of truth for which groups the
+  // user belongs to), not from the per-group API data cache. This reference only
+  // changes when a group is joined, created, or left -- not whenever expenses,
+  // debts, or members are refetched -- so effects keyed on it do not re-run on
+  // every polling response and cause a refetch loop.
+  const apiGroupIdList = useMemo(
+    () => storedGroups.filter(isApiGroup).map((group) => group.id).sort(),
+    [storedGroups],
+  )
+  const apiGroupIds = useMemo(() => new Set(apiGroupIdList), [apiGroupIdList])
   const isLocalRow = (row) => !isApiGroup(findGroup(storedGroups, row.groupId) ?? { id: row.groupId })
   const [localExpenses, setExpenses] = useState(() => (stored?.expenses ?? listInitialExpenses()).filter(isLocalRow))
   const [localDebts, setDebts] = useState(() => (stored?.debts ?? listInitialDebts()).filter(isLocalRow))
   const profile = useMemo(() => buildProfile(user), [user])
   const currentUserId = user?.id ?? CURRENT_USER_ID
-  const [apiData, setApiData] = useState({})
   const [refreshVersion, setRefreshVersion] = useState(0)
   const requestVersion = useRef(0)
   const refreshApiGroups = useCallback(() => {
     requestVersion.current += 1
     setRefreshVersion((version) => version + 1)
   }, [])
-  const apiGroups = apiData[user?.id] ?? EMPTY_GROUPS
+
   const expenses = useMemo(() => [...localExpenses, ...Object.values(apiGroups).flatMap((group) => group.expenses ?? [])], [localExpenses, apiGroups])
   const debts = useMemo(() => [...localDebts, ...Object.values(apiGroups).flatMap((group) => group.debts ?? [])], [localDebts, apiGroups])
 
@@ -92,13 +117,19 @@ export function DataProvider({ children }) {
     })
   }, [])
 
+  // Refresh the full API-backed group payload (expenses, debts, members) for every
+  // group the user belongs to. Runs on mount and whenever the group set changes
+  // (a group is joined, created, or left). Also re-runs after user-initiated
+  // mutations via refreshApiGroups() so the UI reflects the latest data immediately.
+  // Keyed on apiGroupIdList (stable across data refreshes) rather than apiGroupIds
+  // so completing a fetch cannot trigger another fetch -- that was the refetch loop.
   useEffect(() => {
     if (!user?.id) return undefined
     const userId = user.id
     const version = requestVersion.current
     let active = true
     const isCurrent = () => active && version === requestVersion.current
-    for (const groupId of apiGroupIds) {
+    for (const groupId of apiGroupIdList) {
       Promise.all([fetchGroupExpenses(groupId), fetchGroupDebts(groupId), fetchGroupMembers(groupId)])
         .then(([groupExpenses, groupDebts, members]) => {
           if (isCurrent()) setApiGroupData(userId, groupId, () => ({ expenses: groupExpenses, debts: groupDebts, members, memberIds: members.map((member) => member.id) }))
@@ -114,25 +145,59 @@ export function DataProvider({ children }) {
     return () => {
       active = false
     }
-  }, [user?.id, apiGroupIds, refreshVersion, setApiGroupData])
+  }, [user?.id, apiGroupIdList, refreshVersion, setApiGroupData])
 
   // Keep API debts fresh so a repayment report submitted by another member
-  // appears (pending panel + badge) without a manual reload.
+  // appears (pending panel + badge) without a manual reload. Only debts are
+  // refetched here; expenses and members are refreshed by the full reload above
+  // (on mount, group changes, and user-initiated mutations), so polling does not
+  // issue unnecessary requests. Keyed on apiGroupIdList so it is not restarted on
+  // every polling response.
   useEffect(() => {
-    if (!user?.id || apiGroupIds.size === 0) return undefined
-    const refresh = () => refreshApiGroups()
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') refresh()
+    if (!user?.id || apiGroupIdList.length === 0) return undefined
+    const userId = user.id
+    let active = true
+    const isCurrent = () => active
+
+    const refreshDebts = () => {
+      for (const groupId of apiGroupIdList) {
+        fetchGroupDebts(groupId)
+          .then((debts) => {
+            if (isCurrent()) {
+              setApiGroupData(userId, groupId, (current) => ({
+                ...current,
+                debts,
+              }))
+            }
+          })
+          // A failed poll is not fatal; the next poll retries. Access errors
+          // (401/403/404) mean the user lost access and are surfaced as an error.
+          .catch((error) => {
+            if (isCurrent() && (error.status === 401 || error.status === 403 || error.status === 404)) {
+              setApiGroupData(userId, groupId, (current) => ({
+                ...current,
+                error: error.message,
+              }))
+            }
+          })
+      }
     }
-    const timer = window.setInterval(refresh, 15000)
-    window.addEventListener('focus', refresh)
+
+    const onFocus = () => refreshDebts()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refreshDebts()
+    }
+
+    const timer = window.setInterval(refreshDebts, 15000)
+    window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
+      active = false
       window.clearInterval(timer)
-      window.removeEventListener('focus', refresh)
+      window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [user?.id, apiGroupIds, refreshApiGroups])
+  }, [user?.id, apiGroupIdList, setApiGroupData])
 
   const getGroup = useCallback(
     (groupId) => {

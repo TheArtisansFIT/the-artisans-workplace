@@ -42,9 +42,12 @@ export default function MembersTab({ group, expenses, currentUserId }) {
     (debt) => debt.from === currentUserId && debt.status !== 'settled',
   )
 
-  // The organizer cannot leave their own group under any circumstances.
-  const leaveBlocker = isOrganizer
-    ? 'The group organizer cannot leave their own group.'
+  // The organizer may leave their own group only when they are the only
+  // active member; otherwise the group would be left with members but no
+  // organizer (an orphaned group).
+  const isSoloOrganizer = isOrganizer && groupMembers.length === 1
+  const leaveBlocker = isOrganizer && !isSoloOrganizer
+    ? 'The group organizer cannot leave while other members are present.'
     : hasPendingDebts
       ? 'You cannot leave the group while you have pending repayment confirmations.'
       : hasUnsettledDebts

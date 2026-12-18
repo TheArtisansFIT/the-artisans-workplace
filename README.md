@@ -80,12 +80,19 @@ All backend variables are read from a `.env` file at the repository root (`src/b
 
 ### Demo account
 
-When `SEED_DEMO_USER=true` (default), the backend seeds this sample account on startup if it is missing:
+When `SEED_DEMO_USER=true` (default), the backend seeds the sample demo
+account (`minh.le@example.com` / `password123`) on startup if it is missing.
 
-- Email: `minh.le@example.com`
-- Password: `password123`
+All six demo/test accounts (Minh, Alice, Bob, Charlie, David, and the
+`existing@example.com` duplicate-registration fixture) are seeded by running
+the database initialization script:
 
-This is a **demo credential only — development only**. Do not use it in production.
+```sh
+python src/database/initialize.py
+```
+
+This is a **demo credential only — development only**. Do not use it in
+production. Set `SEED_DEMO_USER=false` outside local development.
 
 ### Example `.env` (placeholders only — do not commit)
 
@@ -202,15 +209,30 @@ cd ../..
 
 ### 6. Initialize the database (MongoDB)
 
-Create collections, validators, and indexes before the app relies on persisted data. From the repository root:
+Create collections, validators, and indexes, and seed the demo/test accounts,
+before the app relies on persisted data. From the repository root:
 
 ```sh
 python src/database/initialize.py
 ```
 
-This is a one-time setup step, safe to re-run, and must never run on app boot. It requires a reachable MongoDB (`MONGODB_URI` in `.env`).
+This is a one-time setup step, safe to re-run, and must never run on app boot.
+It requires a reachable MongoDB (`MONGODB_URI` in `.env`). In addition to
+initializing the database, it seeds the six demo/test accounts:
 
-> The repository does not track a Flask `init-db` CLI command or a `backend.scripts.ensure_indexes` module. Use `python src/database/initialize.py` (shown above) for database initialization.
+| Account | Email | Password | Notes |
+|---|---|---|---|
+| Minh (demo owner) | `minh.le@example.com` | `password123` | Group owner; bank details configured |
+| Alice (Organizer) | `alice.nguyen@example.com` | `SecurePass123` | Bank details configured |
+| Bob (Member) | `bob@example.com` | `Demo123` | Bank details configured |
+| Charlie (Member) | `charlie@example.com` | `Demo123` | No bank details |
+| David (nonmember) | `david@example.com` | `Demo123` | Not a member of any group |
+| Existing account | `existing@example.com` | `Demo123` | Duplicate-registration fixture |
+
+Existing accounts, passwords, bank details, groups, and memberships are never
+overwritten, so re-running the command is idempotent.
+
+> The repository does not track a Flask `init-db` CLI command or a `backend.scripts.ensure_indexes` module. Use `python src/database/initialize.py` (shown above) for database initialization and seeding.
 
 Multi-document transactions (used by settlement/repayment features) require MongoDB to support transactions — for example, a replica set. A standalone local `mongod` without replica-set support may not.
 

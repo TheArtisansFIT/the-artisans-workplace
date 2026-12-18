@@ -1557,21 +1557,23 @@ def test_uc15_leave_group_happy_path(app, client):
     assert remaining[0]["userId"] == owner["user"]["id"]
 
 
-def test_uc15_organizer_cannot_leave_as_last_member(app, client):
+def test_uc15_organizer_can_leave_as_last_member(app, client):
     owner, member, group = seed_two_member_group(app, client)
     client.delete(
         f"/api/groups/{group['id']}/members/{member['user']['id']}",
         headers=auth_header(member["token"]),
     )
 
-    # The organizer cannot leave their own group, even as the last member.
+    # A solo organizer may leave their own group; the group then has no
+    # active members.
     response = client.delete(
         f"/api/groups/{group['id']}/members/{owner['user']['id']}",
         headers=auth_header(owner["token"]),
     )
-    assert response.status_code == 409
+    assert response.status_code == 200
     assert group_store(app).find_membership(group["id"],
-                                            owner["user"]["id"]) is not None
+                                            owner["user"]["id"]) is None
+    assert len(group_store(app).list_active_memberships(group["id"])) == 0
 
 
 def test_uc15_leave_requires_membership(app, client):
@@ -1647,19 +1649,22 @@ def test_uc16_organizer_cannot_leave_own_group(app, client):
                                             owner["user"]["id"]) is not None
 
 
-def test_uc16_organizer_cannot_leave_as_last_member(app, client):
+def test_uc16_organizer_can_leave_as_last_member(app, client):
     owner, member, group = seed_two_member_group(app, client)
     client.delete(
         f"/api/groups/{group['id']}/members/{member['user']['id']}",
         headers=auth_header(owner["token"]),
     )
 
-    # The organizer cannot leave their own group, even as the last member.
+    # A solo organizer may leave their own group; the group then has no
+    # active members.
     response = client.delete(
         f"/api/groups/{group['id']}/members/{owner['user']['id']}",
         headers=auth_header(owner["token"]),
     )
-    assert response.status_code == 409
+    assert response.status_code == 200
+    assert group_store(app).find_membership(group["id"],
+                                            owner["user"]["id"]) is None
 
 
 def test_uc16_unknown_member(app, client):

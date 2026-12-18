@@ -349,7 +349,7 @@ def mongo_group_store(app):
     uri = os.getenv("SPLITNEST_TEST_MONGO_URI")
     if not uri:
         pytest.skip("Set SPLITNEST_TEST_MONGO_URI to run replica-set integration tests")
-    name = f"splitnest_test_{uuid4().hex}"
+    name = f"inv_{uuid4().hex}"
     with MongoClient(uri, serverSelectionTimeoutMS=5000) as admin:
         admin[name].create_collection("groups", validator={"$jsonSchema": groups_validator})
         try:

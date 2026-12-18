@@ -60,6 +60,12 @@ def _public_group(
     invitation: dict[str, Any],
 ) -> dict[str, Any]:
     expires_at = _invitation_expires_at(invitation).isoformat()
+    member_ids = list(
+        dict.fromkeys(
+            member["userId"]
+            for member in get_group_store().list_active_memberships(group["id"])
+        )
+    )
     return {
         "id": group["id"],
         "name": group["name"],
@@ -67,7 +73,7 @@ def _public_group(
         "creatorId": group["creatorId"],
         "maxMember": group["maxMember"],
         "createdAt": group["createdAt"],
-        "memberIds": [membership["userId"]],
+        "memberIds": member_ids,
         "invitation": {
             "joinCode": invitation["joinCode"],
             "durationDays": invitation["durationDays"],
@@ -205,13 +211,19 @@ def remove_group_member(group_id: str, user_id: str):
 
     active_count = len(get_group_store().list_active_memberships(group_id))
 
-    # The organizer cannot leave their own group under any circumstances.
+    # The organizer may leave their own group only when they are the only
+    # active member. Otherwise the group would be left with members but no
+    # organizer (an orphaned group), so the organizer must transfer ownership
+    # or have the other members leave first.
     if user_id == actor and membership["role"] == "Organizer":
-        raise ApiError(
-            409,
-            "The group organizer cannot leave their own group.",
-            "conflict",
-        )
+        if active_count > 1:
+            raise ApiError(
+                409,
+                "The group organizer cannot leave while other members are present.",
+                "conflict",
+            )
+        # Solo organizer: fall through to the debt checks below.
+
     # A member may leave themselves unless they still owe money in the group
     # or have a pending repayment confirmation.
     if user_id == actor:
