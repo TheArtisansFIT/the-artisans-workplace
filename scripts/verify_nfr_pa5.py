@@ -136,7 +136,8 @@ def setup_test_group_with_two_users(backend_url: str) -> tuple[str, str, str, st
     status_inv, inv, _ = http_json("GET", f"{base}/api/groups/{group_id}/invitation", token=org_token)
     if status_inv != 200:
         raise RuntimeError(f"Failed to get invitation: {status_inv} {inv}")
-    invite_token = inv.get("invitation", inv)["token"]
+    inv_obj = inv.get("invitation", inv)
+    invite_token = inv_obj.get("joinCode") or inv_obj.get("token")
 
     status_join, join_res, _ = http_json(
         "POST", f"{base}/api/invitations/{invite_token}/join", {}, token=mem_token
@@ -167,11 +168,11 @@ def verify_tc31_latency(
             "POST",
             f"{base}/api/groups/{group_id}/expenses",
             {
-                "title": f"Benchmark Expense #{idx + 1}",
+                "description": f"Benchmark Expense #{idx + 1}",
                 "amount": 100000,
-                "payerId": org_id,
+                "paidBy": org_id,
                 "participantIds": [org_id, mem_id],
-                "expenseDate": "2026-12-16",
+                "date": "2026-12-17",
             },
             token=org_token,
         )
