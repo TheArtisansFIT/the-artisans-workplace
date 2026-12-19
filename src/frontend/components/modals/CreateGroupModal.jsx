@@ -96,6 +96,7 @@ export default function CreateGroupModal() {
             autoFocus
             aria-invalid={Boolean(errors.name) || undefined}
             aria-describedby="group-name-help"
+            maxLength={100}
           />
         </Field>
 

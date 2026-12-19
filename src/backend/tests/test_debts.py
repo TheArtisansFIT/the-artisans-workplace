@@ -43,9 +43,12 @@ def test_caller_scope_and_no_netting(client, auth_headers, other_auth_headers, e
     assert client.get(f"{BASE}/debts", headers=third_headers).json == empty
     data = client.get(f"{BASE}/debts", headers=auth_headers).json
     assert data["summary"] == {"youOwe": 100000, "owedToYou": 150000, "pendingCount": 1}
+    names = {d["debtorId"]: d["debtorName"] for d in data["debts"]}
+    names.update({d["creditorId"]: d["creditorName"] for d in data["debts"]})
+    assert names == {"usr_test": "Tester", "usr_other": "Other"}
     assert {d["debtorId"] for d in data["debts"]} == {"usr_test", "usr_other"}
-    assert all(set(d) == {"id", "groupId", "expenseId", "debtorId", "creditorId", "amount",
-                          "status", "createdAt", "latestReport"} for d in data["debts"])
+    assert all(set(d) == {"id", "groupId", "expenseId", "debtorId", "creditorId", "debtorName",
+                          "creditorName", "amount", "status", "createdAt", "latestReport"} for d in data["debts"])
     assert "Example Bank" not in str(data)
 
 
@@ -149,3 +152,53 @@ def test_memory_races_allow_one_submission_and_one_decision(seeded_app, client, 
     report_id = next(r.json["report"]["id"] for r in reports if r.status_code == 201)
     decisions = race(lambda c: decide(c, auth_headers, report_id), 2)
     assert sorted(r.status_code for r in decisions) == [200, 409]
+
+
+def test_list_debts_resolves_names_in_a_single_batch(client, auth_headers, expense_payload, seeded_app, monkeypatch):
+    record(client, auth_headers, expense_payload)
+    record(client, auth_headers, {**expense_payload, "paidBy": "usr_other", "amount": 200000})
+
+    user_store = seeded_app.extensions["user_store"]
+    calls = {"find_by_id": 0, "find_by_ids": 0}
+    real_find_by_id = user_store.find_by_id
+    real_find_by_ids = user_store.find_by_ids
+
+    def counting_find_by_id(user_id):
+        calls["find_by_id"] += 1
+        return real_find_by_id(user_id)
+
+    def counting_find_by_ids(user_ids):
+        calls["find_by_ids"] += 1
+        return real_find_by_ids(user_ids)
+
+    monkeypatch.setattr(user_store, "find_by_id", counting_find_by_id)
+    monkeypatch.setattr(user_store, "find_by_ids", counting_find_by_ids)
+
+    data = client.get(f"{BASE}/debts", headers=auth_headers).json
+    # ``find_by_id`` is only invoked once, by auth to resolve the actor token --
+    # never once per debt. All debtor/creditor names come from a single batch call.
+    assert calls["find_by_id"] <= 1, "find_by_id must not be called once per debt"
+    assert calls["find_by_ids"] == 1, "exactly one batch user lookup is expected"
+    assert len(data["debts"]) == 2
+
+    names = {d["debtorId"]: d["debtorName"] for d in data["debts"]}
+    names.update({d["creditorId"]: d["creditorName"] for d in data["debts"]})
+    assert names == {"usr_test": "Tester", "usr_other": "Other"}
+
+
+def test_list_debts_name_is_none_for_missing_user(client, auth_headers, expense_payload, seeded_app):
+    # A group member that has no user account exercises the missing-user path.
+    group_store = seeded_app.extensions["group_store"]
+    group_store.create_membership({
+        "id": "mem_missing", "groupId": "grp_test", "userId": "usr_missing",
+        "role": "Member", "status": "Active", "createdAt": "2026-10-25",
+    })
+    record(client, auth_headers, {**expense_payload, "participantIds": ["usr_test", "usr_missing"]})
+
+    data = client.get(f"{BASE}/debts", headers=auth_headers).json
+    assert len(data["debts"]) == 1
+    debt = data["debts"][0]
+    assert debt["debtorId"] == "usr_missing"
+    assert debt["creditorId"] == "usr_test"
+    assert debt["debtorName"] is None
+    assert debt["creditorName"] == "Tester"

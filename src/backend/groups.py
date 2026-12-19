@@ -60,6 +60,12 @@ def _public_group(
     invitation: dict[str, Any],
 ) -> dict[str, Any]:
     expires_at = _invitation_expires_at(invitation).isoformat()
+    member_ids = list(
+        dict.fromkeys(
+            member["userId"]
+            for member in get_group_store().list_active_memberships(group["id"])
+        )
+    )
     return {
         "id": group["id"],
         "name": group["name"],
@@ -67,7 +73,7 @@ def _public_group(
         "creatorId": group["creatorId"],
         "maxMember": group["maxMember"],
         "createdAt": group["createdAt"],
-        "memberIds": [membership["userId"]],
+        "memberIds": member_ids,
         "invitation": {
             "joinCode": invitation["joinCode"],
             "durationDays": invitation["durationDays"],
@@ -181,3 +187,90 @@ def get_group_members(group_id: str):
         )
 
     return jsonify(members=members)
+
+
+@groups_bp.delete("/<group_id>/members/<user_id>")
+@login_required
+def remove_group_member(group_id: str, user_id: str):
+    """Remove a member from a group (UC-06 / FR-13).
+
+    A member may leave themselves unless they still owe money in the group
+    or have a pending repayment confirmation. Money owed TO the leaving
+    member does not block leaving (they simply give up that claim), and the
+    last member may leave too — the group then has no active members. Only
+    the organizer may remove another member, and not while that member
+    still has unsettled debts.
+    """
+    actor = g.current_user["id"]
+    require_group(group_id)
+    require_member(group_id, actor)
+
+    membership = get_group_store().find_membership(group_id, user_id)
+    if membership is None:
+        raise ApiError(404, "Member not found.", "not_found")
+
+    active_count = len(get_group_store().list_active_memberships(group_id))
+
+    # The organizer may leave their own group only when they are the only
+    # active member. Otherwise the group would be left with members but no
+    # organizer (an orphaned group), so the organizer must transfer ownership
+    # or have the other members leave first.
+    if user_id == actor and membership["role"] == "Organizer":
+        if active_count > 1:
+            raise ApiError(
+                409,
+                "The group organizer cannot leave while other members are present.",
+                "conflict",
+            )
+        # Solo organizer: fall through to the debt checks below.
+
+    # A member may leave themselves unless they still owe money in the group
+    # or have a pending repayment confirmation.
+    if user_id == actor:
+        debts = current_app.extensions["expense_store"].list_debts_for_member(group_id, user_id)
+        if any(debt["debtorId"] == user_id and debt["status"] == "pending" for debt in debts):
+            raise ApiError(
+                409,
+                "You cannot leave the group while you have pending repayment confirmations.",
+                "conflict",
+            )
+        if any(debt["debtorId"] == user_id and debt["status"] != "paid" for debt in debts):
+            raise ApiError(
+                409,
+                "You cannot leave the group while you have unsettled debts.",
+                "conflict",
+            )
+        get_group_store().remove_membership(group_id, user_id, status="Left")
+        return jsonify(status="ok"), 200
+
+    # Only the organizer can remove other members.
+    require_role(
+        group_id,
+        actor,
+        "Organizer",
+        message="Only the group organizer can remove members.",
+    )
+    # The organizer cannot be removed.
+    if membership["role"] == "Organizer":
+        raise ApiError(403, "The group organizer cannot be removed.", "forbidden")
+    # The last member cannot be removed.
+    if active_count <= 1:
+        raise ApiError(409, "The last member cannot be removed.", "conflict")
+    # A member who still has unsettled debts cannot be removed, or the
+    # money they owe (or are owed) would lose its owner in the group.
+    target_debts = current_app.extensions["expense_store"].list_debts_for_member(group_id, user_id)
+    if any(debt["debtorId"] == user_id and debt["status"] == "pending" for debt in target_debts):
+        raise ApiError(
+            409,
+            "Cannot remove a member while they have pending repayment confirmations.",
+            "conflict",
+        )
+    if any(debt["status"] != "paid" for debt in target_debts):
+        raise ApiError(
+            409,
+            "Cannot remove a member who still has unsettled debts.",
+            "conflict",
+        )
+
+    get_group_store().remove_membership(group_id, user_id, status="Removed")
+    return jsonify(status="ok"), 200

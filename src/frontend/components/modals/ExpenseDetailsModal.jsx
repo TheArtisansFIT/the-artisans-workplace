@@ -35,6 +35,12 @@ export default function ExpenseDetailsModal() {
   }, [isApiGroup, groupId, expenseId, listed])
   const expense = isApiGroup ? (detail?.listed === listed ? detail?.expense : null) : listed
 
+  // Resolve member names the same way the members & invite pages do: prefer the
+  // group's member list (real names from the API / seed data), then fall back to
+  // the member service so unknown ids don't render as "Thành viên".
+  const memberById = (memberId) =>
+    group?.members?.find(({ id }) => id === memberId) ?? getMember(memberId, currentMember)
+
   const close = () => navigate(`/groups/${groupId}?tab=expenses`)
 
   if (!expense) {
@@ -46,7 +52,7 @@ export default function ExpenseDetailsModal() {
     )
   }
 
-  const payer = getMember(expense.paidBy, { id: currentUserId, name: profile.displayName })
+  const payer = memberById(expense.paidBy)
   const participantDebts = debts.filter(
     (debt) => debt.expenseId === expense.id && debt.to === expense.paidBy,
   )
@@ -169,7 +175,7 @@ export default function ExpenseDetailsModal() {
           </thead>
           <tbody>
             {expense.participantIds.map((memberId) => {
-              const member = getMember(memberId, currentMember)
+              const member = memberById(memberId)
               const debt = participantDebts.find((item) => item.from === memberId)
               const isPayer = memberId === expense.paidBy
               const meta = debt ? debtStatusMeta(debt.status) : null

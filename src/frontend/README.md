@@ -64,7 +64,7 @@ is unchecked), and the user snapshot is stored under `splitnest.session`.
 | Join group by invite | `/join/:inviteToken` |
 | Profile & bank details | `/profile` |
 
-A reusable demo invite is available at `/join/HoiAn2026`.
+Invite links are generated per group from the backend (`GET /api/groups/:groupId/invitation`) and have the form `/join/:joinCode`. The demo seed invite links no longer drive the join flow.
 
 ## Project structure
 
@@ -105,9 +105,23 @@ migrated automatically. To reset the demo, clear site data for
 `localhost:5173`.
 
 The Vite dev server proxies `/api` to `http://127.0.0.1:5000`. Set
-`VITE_API_BASE_URL` to point at a different API origin. VietQR rendering is an illustrative local
-placeholder and should be replaced with a valid VietQR payload during that
-integration.
+`VITE_API_BASE_URL` to point at a different API origin for production (see
+`src/frontend/.env.example`). VietQR rendering is an illustrative local
+placeholder and is not a functional payment code.
+
+## Deployment
+
+- Build with `npm run build`. The app is a SPA using `BrowserRouter`; serve
+  `index.html` for every frontend route (SPA fallback) so deep links and page
+  refreshes work, e.g. `/groups/:groupId/expenses/new`.
+- Assets are root-relative (`/assets/...`). Deploy at the root path, or set
+  the Vite `base` option in `vite.config.js` for subpath hosting.
+- The frontend and backend must share an origin, or set `VITE_API_BASE_URL`
+  and add the frontend origin to the backend `CORS_ORIGINS`.
+- Serve over HTTPS in production; session tokens persist in browser storage.
+- Required backend production settings: `SECRET_KEY`, `SEED_DEMO_USER=false`,
+  `MONGODB_URI`, `CORS_ORIGINS`, `PUBLIC_APP_URL` (see `.env.example`).
+- Provision MongoDB indexes once: `python src/database/initialize.py`.
 
 ## Notes
 

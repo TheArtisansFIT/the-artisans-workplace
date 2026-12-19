@@ -18,8 +18,6 @@ from .store import DuplicateEmailError, UserStore
 auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-DEMO_EMAIL = "minh.le@example.com"
-DEMO_PASSWORD = "password123"
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -194,20 +192,13 @@ def logout():
 
 
 def seed_demo_user(store: UserStore) -> None:
-    """Create the sample account used by the frontend when the store is empty."""
+    """Create the sample account used by the frontend when the store is empty.
 
-    if store.find_by_email(DEMO_EMAIL) is not None:
-        return
-    store.create_user(
-        {
-            "id": "minh",
-            "displayName": "Minh",
-            "email": DEMO_EMAIL,
-            "passwordHash": generate_password_hash(DEMO_PASSWORD),
-            "memberSince": "2026-10-20",
-            "bankName": "Vietcombank",
-            "accountNumber": "0123456789",
-            "accountHolder": "LE QUANG MINH",
-            "sessionVersion": 0,
-        }
-    )
+    Delegates to ``database.initialize`` so there is a single consistent source of
+    truth for demo account creation. Idempotent: existing users are never
+    overwritten.
+    """
+    from database.initialize import ensure_seed_user, SEED_USERS
+
+    minh = next(user for user in SEED_USERS if user["id"] == "minh")
+    ensure_seed_user(store, minh)

@@ -14,7 +14,7 @@ from backend.store import MongoExpenseStore
 from database.collection import (
     expense_shares_validator, expenses_validator, repayment_obligations_validator, repayment_reports_validator,
 )
-from database.initialize import initialize_repayment_report_indexes
+from database.indexes import ensure_repayment_report_indexes
 from database.migrate_expense_shares import migrate
 from test_debts import BASE, decide, record, submit
 
@@ -25,7 +25,7 @@ def mongo_store(seeded_app):
     if not uri:
         pytest.skip("Set SPLITNEST_TEST_MONGO_URI to run replica-set integration tests")
     with MongoClient(uri, serverSelectionTimeoutMS=5000) as client:
-        database = client[f"splitnest_test_{uuid4().hex}"]
+        database = client[f"debt_{uuid4().hex}"]
         try:
             for name, validator in (
                 ("expenses", expenses_validator),
@@ -34,7 +34,7 @@ def mongo_store(seeded_app):
                 ("repayment_reports", repayment_reports_validator),
             ):
                 database.create_collection(name, validator={"$jsonSchema": validator})
-            initialize_repayment_report_indexes(database.repayment_reports)
+            ensure_repayment_report_indexes(database.repayment_reports)
             database.expense_shares.create_index([("expense_id", 1), ("participant_id", 1)], unique=True)
             store = MongoExpenseStore(database)
             seeded_app.extensions["expense_store"] = store

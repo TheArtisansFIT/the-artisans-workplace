@@ -1,7 +1,7 @@
 {
   "name": "splitnest-frontend",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "description": "SplitNest shared expense management frontend skeleton",
   "scripts": {
@@ -10,10 +10,12 @@
     "preview": "vite preview",
     "lint": "eslint . --max-warnings 0",
     "test": "jest",
-    "test:coverage": "jest --coverage"
+    "test:coverage": "jest --coverage",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "lucide-react": "^1.74.0",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.5"
@@ -22,6 +24,7 @@
     "@babel/core": "^8.1.4",
     "@babel/preset-env": "^8.1.4",
     "@babel/preset-react": "^8.0.1",
+    "@playwright/test": "^1.66.0",
     "@vitejs/plugin-react": "^6.3.0",
     "babel-jest": "^30.5.2",
     "eslint": "10.17.0",

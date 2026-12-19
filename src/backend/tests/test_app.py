@@ -43,6 +43,7 @@ def test_non_test_app_requires_database_or_explicit_memory_store() -> None:
     with pytest.raises(RuntimeError, match="MongoDB is not configured"):
         create_app(
             {
+                "SECRET_KEY": "test-production-secret",
                 "MONGO_URI": None,
                 "USER_STORE": "",
                 "SEED_DEMO_USER": False,
@@ -87,7 +88,7 @@ def test_mongo_stores_share_one_connection_using_effective_settings(monkeypatch)
     db.client = client
     db["group_memberships"].index_information.return_value = {}
     with patch("database.connection.MongoClient", return_value=client) as mongo:
-        app = create_app({"MONGO_URI": "mongodb://effective", "MONGO_DB_NAME": "effective", "USER_STORE": "", "SEED_DEMO_USER": False})
+        app = create_app({"SECRET_KEY": "test-production-secret", "MONGO_URI": "mongodb://effective", "MONGO_DB_NAME": "effective", "USER_STORE": "", "SEED_DEMO_USER": False})
     mongo.assert_called_once()
     assert mongo.call_args.args == ("mongodb://effective",)
     assert client.get_database.call_args.args == ("effective",)
@@ -102,7 +103,7 @@ def test_failed_mongo_ping_closes_client_and_fails_startup():
     client.admin.command.side_effect = ConnectionFailure("unavailable")
     with patch("database.connection.MongoClient", return_value=client):
         with pytest.raises(ConnectionFailure):
-            create_app({"USER_STORE": "", "MONGO_URI": "mongodb://unused", "SEED_DEMO_USER": False})
+            create_app({"SECRET_KEY": "test-production-secret", "USER_STORE": "", "MONGO_URI": "mongodb://unused", "SEED_DEMO_USER": False})
     client.close.assert_called_once()
 
 
@@ -111,7 +112,7 @@ def test_failed_store_initialization_closes_shared_client():
         client = mongo.return_value
         db = client.get_database.return_value
         db.client = client
-        db["users"].create_index.side_effect = ConnectionFailure("unavailable")
-        with pytest.raises(RuntimeError, match="users collection"):
-            create_app({"USER_STORE": "", "MONGO_URI": "mongodb://unused", "SEED_DEMO_USER": False})
+        with patch("backend.app.MongoUserStore", side_effect=RuntimeError("boom")):
+            with pytest.raises(RuntimeError, match="boom"):
+                create_app({"SECRET_KEY": "test-production-secret", "USER_STORE": "", "MONGO_URI": "mongodb://unused", "SEED_DEMO_USER": False})
     client.close.assert_called_once()
