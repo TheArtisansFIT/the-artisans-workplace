@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "lint": "eslint . --max-warnings 0",
     "test": "jest",
     "test:coverage": "jest --coverage"
   },
@@ -23,6 +24,9 @@
     "@babel/preset-react": "^8.0.1",
     "@vitejs/plugin-react": "^6.3.0",
     "babel-jest": "^30.5.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.0",
     "jest": "^30.5.2",
     "jest-environment-jsdom": "^30.5.2",
     "vite": "^8.3.8"
