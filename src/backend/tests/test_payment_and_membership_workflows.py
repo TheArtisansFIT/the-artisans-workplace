@@ -348,7 +348,7 @@ def test_solo_organizer_with_unsettled_debt_cannot_leave(client):
     assert join_resp.status_code == 201
 
     # Debtor pays; organizer owes the debtor.
-    expense = _create_expense(
+    _create_expense(
         client,
         debtor["token"],
         group["id"],
@@ -356,7 +356,6 @@ def test_solo_organizer_with_unsettled_debt_cannot_leave(client):
         [debtor["user"]["id"], owner["user"]["id"]],
         amount=80000,
     )
-    obligation_id = expense["obligations"][0]["id"]
 
     # The member (debtor) is the creditor here, so money owed TO them does not
     # block their own leaving. The organizer becomes the solo member.

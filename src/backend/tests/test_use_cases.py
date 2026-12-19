@@ -10,11 +10,11 @@ Sensitive values (passwords, tokens) are used only inside test assertions and
 never printed.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from unittest import mock
 
 import pytest
-from itsdangerous import BadSignature, SignatureExpired
+from itsdangerous import SignatureExpired
 
 from backend.app import create_app
 from backend.auth import issue_token

@@ -91,10 +91,10 @@ frontend keeps the session and reports the error instead of claiming the user
 was signed out. The sample account `minh.le@example.com` / `password123` is
 seeded on startup unless `SEED_DEMO_USER=false`. All six demo/test accounts
 (Minh, Alice, Bob, Charlie, David, and `existing@example.com`) are seeded by
-running the database initialization script:
+running the database initialization script with the local-only flag:
 
 ```sh
-python src/database/initialize.py
+python src/database/initialize.py --seed-demo
 ```
 
 | Method | Path | Purpose |

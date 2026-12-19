@@ -85,10 +85,10 @@ account (`minh.le@example.com` / `password123`) on startup if it is missing.
 
 All six demo/test accounts (Minh, Alice, Bob, Charlie, David, and the
 `existing@example.com` duplicate-registration fixture) are seeded by running
-the database initialization script:
+the database initialization script with the local-only flag:
 
 ```sh
-python src/database/initialize.py
+python src/database/initialize.py --seed-demo
 ```
 
 This is a **demo credential only — development only**. Do not use it in
@@ -145,7 +145,8 @@ python -m pip install -r src/backend/requirements-dev.txt
 
 ### Frontend — `src/frontend/package.json`
 
-Runtime: `react`, `react-dom`, `react-router-dom`, `lucide-react`.  
+Runtime: `react`, `react-dom`, `react-router-dom`, `lucide-react`.
+
 Dev: `vite`, `jest`, `babel-jest`, `jest-environment-jsdom`, `@vitejs/plugin-react`, etc.
 
 From the repository root:
@@ -217,8 +218,9 @@ python src/database/initialize.py
 ```
 
 This is a one-time setup step, safe to re-run, and must never run on app boot.
-It requires a reachable MongoDB (`MONGODB_URI` in `.env`). In addition to
-initializing the database, it seeds the six demo/test accounts:
+It requires a reachable MongoDB (`MONGODB_URI` in `.env`). For a local demo
+database only, run `python src/database/initialize.py --seed-demo` to seed the
+six demo/test accounts:
 
 | Account | Email | Password | Notes |
 |---|---|---|---|
@@ -232,7 +234,7 @@ initializing the database, it seeds the six demo/test accounts:
 Existing accounts, passwords, bank details, groups, and memberships are never
 overwritten, so re-running the command is idempotent.
 
-> The repository does not track a Flask `init-db` CLI command or a `backend.scripts.ensure_indexes` module. Use `python src/database/initialize.py` (shown above) for database initialization and seeding.
+> Use `python src/database/initialize.py` for schema and index setup. Add `--seed-demo` only when you want demo data locally.
 
 Multi-document transactions (used by settlement/repayment features) require MongoDB to support transactions — for example, a replica set. A standalone local `mongod` without replica-set support may not.
 
@@ -273,6 +275,14 @@ The Flask development server and Vite dev server are for local development only,
 ---
 
 ## Verification
+
+Run the same static-analysis commands as CI from the repository root after
+installing the backend development and frontend dependencies:
+
+```sh
+python -m ruff check src/backend src/database
+npm --prefix src/frontend run lint
+```
 
 ### 1. Backend health check
 

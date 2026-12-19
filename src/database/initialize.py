@@ -1,11 +1,12 @@
 # Re-running this file creates missing collections and indexes, refreshes
-# validators on existing collections, and seeds the demo/test accounts.
+# validators on existing collections, and optionally seeds demo/test accounts.
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
-from datetime import date, datetime, time, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -252,6 +253,9 @@ def create_collection(db, name, validator):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Initialize the SplitNest database.")
+    parser.add_argument("--seed-demo", action="store_true", help="Add demo/test data to a local database.")
+    args = parser.parse_args()
     uri = (os.getenv("MONGODB_URI") or os.getenv("MONGO_URI") or "").strip()
     if not uri:
         raise RuntimeError("MongoDB is not configured. Set MONGODB_URI or MONGO_URI.")
@@ -279,4 +283,5 @@ if __name__ == "__main__":
     ensure_all_indexes(db)
     db.expense_shares.create_index([("expense_id", 1), ("participant_id", 1)], unique=True)
 
-    _seed_database(db)
+    if args.seed_demo:
+        _seed_database(db)

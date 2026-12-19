@@ -47,7 +47,7 @@ class ErrorBoundary extends React.Component {
             <RefreshCw size={16} aria-hidden="true" />
             Try again
           </button>
-          {process.env.NODE_ENV === 'development' && errorInfo && (
+          {import.meta.env.DEV && errorInfo && (
             <details className="error-boundary__details">
               <summary>Technical details</summary>
               <pre>{errorInfo.componentStack}</pre>

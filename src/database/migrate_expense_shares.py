@@ -2,6 +2,7 @@
 
 import argparse
 import os
+from functools import partial
 
 from dotenv import load_dotenv
 from pymongo.read_concern import ReadConcern
@@ -102,7 +103,7 @@ def migrate(db, *, apply=False):
     with db.expenses.find({}, {"_id": 1}) as expenses, db.client.start_session() as session:
         for expense in expenses:
             inserted += session.with_transaction(
-                lambda active: write(expense["_id"], active),
+                partial(write, expense["_id"]),
                 read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
             )
     return inserted, []

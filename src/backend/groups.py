@@ -202,7 +202,7 @@ def remove_group_member(group_id: str, user_id: str):
     still has unsettled debts.
     """
     actor = g.current_user["id"]
-    group = require_group(group_id)
+    require_group(group_id)
     require_member(group_id, actor)
 
     membership = get_group_store().find_membership(group_id, user_id)

@@ -279,7 +279,7 @@ export function DataProvider({ children }) {
         ...current.filter((debt) => debt.expenseId !== expenseId),
       ])
     },
-    [expenses, apiGroupIds, refreshApiGroups, setApiGroupData],
+    [expenses, apiGroupIds, currentUserId, refreshApiGroups, setApiGroupData],
   )
 
   const deleteExpense = useCallback(async (expenseId) => {
@@ -298,7 +298,7 @@ export function DataProvider({ children }) {
     }
     setExpenses((current) => current.filter((expense) => expense.id !== expenseId))
     setDebts((current) => current.filter((debt) => debt.expenseId !== expenseId))
-  }, [expenses, apiGroupIds, refreshApiGroups, setApiGroupData])
+  }, [expenses, apiGroupIds, currentUserId, refreshApiGroups, setApiGroupData])
 
   const applyRepayment = useCallback(async (debt, operation) => {
     try {
